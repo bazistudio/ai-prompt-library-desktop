@@ -97,7 +97,7 @@ export function LandingPricingSection() {
             </div>
 
             <a
-              href={landingConfig.downloadUrl}
+              href={landingConfig.gumroadUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="w-full text-center px-6 py-3 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-xs transition-all shadow-md shadow-primary/25 cursor-pointer block"

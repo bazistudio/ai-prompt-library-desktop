@@ -2,6 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { getDatabase } from "@/database/local/manager";
 import { verifyLicenseCertificate, DEFAULT_FREE_LICENSE } from "@/services/licensing/licenseVerifier";
 
+// NOTE: This Next.js API route is NOT used by the Tauri desktop build.
+// In the desktop app, license management is handled entirely client-side via
+// licenseService.ts (localStorage) + licenseVerifier.ts (Web Crypto API).
+// This route is only relevant if the app is ever deployed as a web service.
+
 export async function GET() {
   try {
     const db = getDatabase();
@@ -11,7 +16,7 @@ export async function GET() {
       return NextResponse.json({ success: true, license: DEFAULT_FREE_LICENSE });
     }
 
-    const verification = verifyLicenseCertificate(row.value);
+    const verification = await verifyLicenseCertificate(row.value);
     return NextResponse.json({
       success: true,
       license: verification.info,
@@ -37,7 +42,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const verification = verifyLicenseCertificate(licenseKey);
+    const verification = await verifyLicenseCertificate(licenseKey);
     if (!verification.valid || verification.info.status === "INVALID") {
       return NextResponse.json(
         { success: false, error: verification.error || "Invalid or unverifiable license certificate." },

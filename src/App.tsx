@@ -36,6 +36,11 @@ function DashboardLayoutWrapper() {
 }
 
 function AdminLayoutWrapper() {
+  const { isTauri } = useAutoUpdater();
+  // Admin section is a web-only UI scaffold — block access in the Tauri desktop build
+  if (isTauri) {
+    return <Navigate to="/dashboard" replace />;
+  }
   return (
     <AdminLayout>
       <Outlet />

@@ -29,7 +29,7 @@ export interface AutoUpdaterState {
 
 export function useAutoUpdater(): AutoUpdaterState {
   const [status, setStatus] = useState<UpdaterStatus>("idle");
-  const [currentVersion, setCurrentVersion] = useState<string>("1.0.9");
+  const [currentVersion, setCurrentVersion] = useState<string>("2.0.4");
   const [availableVersion, setAvailableVersion] = useState<string | null>(null);
   const [releaseNotes, setReleaseNotes] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<number>(0);
@@ -156,18 +156,27 @@ export function useAutoUpdater(): AutoUpdaterState {
     return () => clearTimeout(timer);
   }, [isTauri, executeUpdateCheck]);
 
-  // Listen to native desktop menu events (Help -> Check for Updates)
+  // Listen to native desktop menu events and window events (Help -> Check for Updates)
   useEffect(() => {
-    if (!isTauri) return;
+    const handleCustomCheck = () => {
+      executeUpdateCheck(true);
+    };
+
+    window.addEventListener("app:check-for-updates", handleCustomCheck);
+
     let unlisten: (() => void) | undefined;
-    import("@tauri-apps/api/event").then(({ listen }) => {
-      listen("trigger-check-updates", () => {
-        executeUpdateCheck(true);
-      }).then((unsub) => {
-        unlisten = unsub;
+    if (isTauri) {
+      import("@tauri-apps/api/event").then(({ listen }) => {
+        listen("trigger-check-updates", () => {
+          executeUpdateCheck(true);
+        }).then((unsub) => {
+          unlisten = unsub;
+        });
       });
-    });
+    }
+
     return () => {
+      window.removeEventListener("app:check-for-updates", handleCustomCheck);
       if (unlisten) unlisten();
     };
   }, [isTauri, executeUpdateCheck]);

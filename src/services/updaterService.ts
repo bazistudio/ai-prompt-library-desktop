@@ -35,12 +35,12 @@ class UpdaterService {
    */
   public async getCurrentAppVersion(): Promise<string> {
     if (!this.isTauriRuntime()) {
-      return "2.0.1";
+      return "2.0.4";
     }
     try {
       return await getVersion();
     } catch {
-      return "2.0.1";
+      return "2.0.4";
     }
   }
 

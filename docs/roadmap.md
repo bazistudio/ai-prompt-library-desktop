@@ -1,6 +1,6 @@
 # Development Roadmap
 
-This roadmap outlines the incremental phases of development for the AI Prompt Library, leading to the full web-first and Electron-packaged release.
+This roadmap outlines the incremental phases of development for the AI Prompt Library, leading to the full web-first and Tauri 2 desktop release.
 
 ## Phase 1 — Foundation (Completed)
 - [x] Next.js 16 app router setup & type configuration
@@ -44,7 +44,7 @@ This roadmap outlines the incremental phases of development for the AI Prompt Li
 ---
 
 ## Phase 5 — Desktop Application (Completed)
-- [x] **Electron Container**: Package the Next.js app in an Electron window.
+- [x] **Tauri 2 Container**: Package the app as a native Windows desktop application using Tauri 2 (migrated from Electron).
 - [x] **Local Storage Driver**: Activate the SQLite local storage backend.
 - [x] **Offline Mode & Relocation**: Support local storage configuration, directory migration, and direct raw file explorer access.
 - [x] **Database Maintenance**: Real-time SQLite storage stats, VACUUM space reclamation, and `.db` snapshot download.

@@ -1,69 +1,68 @@
-import { LicenseInfo, DEFAULT_FREE_LICENSE, hasEntitlement } from "./licenseVerifier";
+/**
+ * License Service — localStorage-backed, browser/Tauri-native
+ *
+ * Stores and retrieves the license certificate from localStorage.
+ * Verification is done offline via the Web Crypto API (see licenseVerifier.ts).
+ *
+ * No server, no Node.js, no fetch("/api/license") — works in the Tauri desktop build
+ * where only a static Vite bundle is served (no Next.js server or sidecar is running).
+ */
 
-function isElectron(): boolean {
-  return typeof window !== "undefined" && !!(window as any).electronAPI?.license;
-}
+import { LicenseInfo, DEFAULT_FREE_LICENSE, verifyLicenseCertificate, hasEntitlement } from "./licenseVerifier";
 
+const STORAGE_KEY = "aipl_license_certificate";
+
+/**
+ * Retrieve and verify the stored license certificate from localStorage.
+ * Returns DEFAULT_FREE_LICENSE if no certificate is stored or if verification fails.
+ */
 export async function fetchLicenseStatus(): Promise<LicenseInfo> {
-  if (isElectron()) {
-    try {
-      const res = await (window as any).electronAPI.license.getStatus();
-      return res || DEFAULT_FREE_LICENSE;
-    } catch (err) {
-      console.error("[LicenseService] Electron getStatus failed:", err);
+  try {
+    const stored = localStorage.getItem(STORAGE_KEY);
+    if (!stored) {
       return DEFAULT_FREE_LICENSE;
     }
-  }
-
-  try {
-    const res = await fetch("/api/license");
-    if (!res.ok) return DEFAULT_FREE_LICENSE;
-    const data = await res.json();
-    return data.license || DEFAULT_FREE_LICENSE;
+    const result = await verifyLicenseCertificate(stored);
+    return result.info;
   } catch (err) {
-    console.error("[LicenseService] Web fetch license failed:", err);
+    console.error("[LicenseService] fetchLicenseStatus failed:", err);
     return DEFAULT_FREE_LICENSE;
   }
 }
 
-export async function activateLicense(licenseKey: string): Promise<{ success: boolean; license?: LicenseInfo; error?: string }> {
-  if (isElectron()) {
-    try {
-      return await (window as any).electronAPI.license.activate(licenseKey);
-    } catch (err: any) {
-      return { success: false, error: err.message || "Failed to activate license in desktop app." };
-    }
-  }
-
+/**
+ * Activate a license by verifying the certificate and storing it in localStorage.
+ */
+export async function activateLicense(
+  licenseKey: string
+): Promise<{ success: boolean; license?: LicenseInfo; error?: string }> {
   try {
-    const res = await fetch("/api/license", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ licenseKey }),
-    });
-    const data = await res.json();
-    if (!res.ok || !data.success) {
-      return { success: false, error: data.error || "Activation failed." };
+    const result = await verifyLicenseCertificate(licenseKey);
+
+    if (!result.valid || result.info.status === "INVALID") {
+      return { success: false, error: result.error || "Invalid or unverifiable license certificate." };
     }
-    return { success: true, license: data.license };
+
+    if (result.info.status === "EXPIRED") {
+      return { success: false, error: "This commercial license key has expired." };
+    }
+
+    // Persist the raw certificate string to localStorage
+    localStorage.setItem(STORAGE_KEY, licenseKey.trim());
+
+    return { success: true, license: result.info };
   } catch (err: any) {
-    return { success: false, error: err.message || "Network error during license activation." };
+    return { success: false, error: err.message || "License activation failed." };
   }
 }
 
+/**
+ * Deactivate the current license by removing it from localStorage.
+ */
 export async function deactivateLicense(): Promise<{ success: boolean; error?: string }> {
-  if (isElectron()) {
-    try {
-      return await (window as any).electronAPI.license.deactivate();
-    } catch (err: any) {
-      return { success: false, error: err.message || "Failed to deactivate license." };
-    }
-  }
-
   try {
-    const res = await fetch("/api/license", { method: "DELETE" });
-    const data = await res.json();
-    return { success: data.success ?? true };
+    localStorage.removeItem(STORAGE_KEY);
+    return { success: true };
   } catch (err: any) {
     return { success: false, error: err.message || "Failed to deactivate license." };
   }

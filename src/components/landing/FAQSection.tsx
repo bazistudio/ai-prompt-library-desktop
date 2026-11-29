@@ -35,7 +35,7 @@ export function LandingFAQSection() {
     {
       question: "How much is Lifetime Access?",
       answer:
-        "Lifetime Access is PKR 2,000 as a single one-time payment. There are no monthly subscriptions or recurring fees.",
+        "Lifetime Access is $10 USD as a single one-time payment. There are no monthly subscriptions or recurring fees.",
     },
     {
       question: "How does prompt version history work?",

@@ -1,4 +1,4 @@
-import { ArrowRight, Sparkles, Download } from "lucide-react";
+import { ArrowRight, Sparkles, Download, ShoppingCart } from "lucide-react";
 import { landingConfig } from "@/config/landingConfig";
 
 function GithubIcon({ className = "h-4 w-4" }: { className?: string }) {
@@ -28,24 +28,35 @@ export function LandingFinalCTA() {
           Keep your best prompts organized, private, versioned, and ready to reuse whenever you need them.
         </p>
 
-        <div className="flex flex-col sm:flex-row items-center justify-center gap-4 max-w-md mx-auto pt-2">
+        <div className="flex flex-col sm:flex-row items-center justify-center gap-4 max-w-lg mx-auto pt-2">
+          <a
+            href={landingConfig.gumroadUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="w-full sm:w-auto flex-1 inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-xs transition-all shadow-lg shadow-primary/25 cursor-pointer group"
+            aria-label="Get Lifetime Access to AI Prompt Library — $10 USD"
+          >
+            <ShoppingCart className="h-4 w-4" />
+            <span>Get Lifetime Access — $10</span>
+            <ArrowRight className="h-4 w-4 transform transition-transform group-hover:translate-x-1" />
+          </a>
+
           <a
             href={landingConfig.downloadUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="w-full sm:w-auto flex-1 inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-xs transition-all shadow-lg shadow-primary/25 cursor-pointer group"
-            aria-label="Download AI Prompt Library for Windows"
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl border border-border bg-card hover:bg-muted text-foreground font-semibold text-xs transition-all cursor-pointer"
+            aria-label="Download free demo for Windows"
           >
             <Download className="h-4 w-4" />
-            <span>Download for Windows</span>
-            <ArrowRight className="h-4 w-4 transform transition-transform group-hover:translate-x-1" />
+            <span>Download Free Demo</span>
           </a>
 
           <a
             href={landingConfig.githubUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="w-full sm:w-auto flex-1 inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl border border-border bg-card hover:bg-muted text-foreground font-semibold text-xs transition-all cursor-pointer"
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl border border-border bg-card hover:bg-muted text-foreground font-semibold text-xs transition-all cursor-pointer"
           >
             <GithubIcon className="h-4 w-4" />
             <span>View on GitHub</span>

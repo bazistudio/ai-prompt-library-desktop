@@ -1,5 +1,5 @@
 /**
- * Single Source of Truth for AI Prompt Library v1.0.3 Landing Page
+ * Single Source of Truth for AI Prompt Library v2.0.3 Landing Page
  * Bazi Studio Product Metadata
  */
 
@@ -12,6 +12,7 @@ export interface ProductConfig {
   heroSubtitle: string;
   githubUrl: string;
   downloadUrl: string;
+  gumroadUrl: string;
   pricing: {
     demo: {
       title: string;
@@ -52,13 +53,14 @@ export interface ProductConfig {
 export const landingConfig: ProductConfig = {
   productName: "AI Prompt Library",
   brandName: "Bazi Studio",
-  version: "2.0.1",
+  version: "2.0.4",
   tagline: "Your Private AI Prompt Workspace",
   heroHeadline: "Your Private AI Prompt Workspace",
   heroSubtitle:
     "Organize, create, improve, version, and reuse your AI prompts in a private, offline-first workspace built for serious AI work.",
   githubUrl: "https://github.com/bazistudio/ai-prompt-library-desktop",
   downloadUrl: "https://github.com/bazistudio/ai-prompt-library-desktop/releases/latest",
+  gumroadUrl: "https://bazistudio.gumroad.com/l/ai-prompt-library",
   pricing: {
     demo: {
       title: "10-Day Demo",
@@ -79,10 +81,10 @@ export const landingConfig: ProductConfig = {
     },
     lifetime: {
       title: "Lifetime Access",
-      price: "PKR 2,000",
+      price: "$10",
       period: "One-time payment",
-      currency: "PKR",
-      amount: 2000,
+      currency: "USD",
+      amount: 10,
       features: [
         "One-time payment • Lifetime access",
         "Unlimited local prompts & tags",
@@ -97,8 +99,8 @@ export const landingConfig: ProductConfig = {
   },
   videos: [], // Currently pending official Bazi Studio YouTube releases
   publicStats: {
-    latestVersion: "2.0.1",
-    releaseDate: "2026-08-20",
+    latestVersion: "2.0.4",
+    releaseDate: "2026-11-29",
     productStatus: "available",
     platform: "Windows Desktop",
   },
