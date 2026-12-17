@@ -10,9 +10,10 @@ import { AISettings } from "@/components/settings/AISettings";
 import { AboutSettings } from "@/components/settings/AboutSettings";
 import { LicenseSettings } from "@/components/settings/LicenseSettings";
 import { BackupSettings } from "@/components/settings/BackupSettings";
-import { Palette, PenTool, Library, User, Database, Info, ShieldCheck, Bot, Archive, RotateCcw } from "lucide-react";
+import { BrowserExtensionSettings } from "@/components/settings/BrowserExtensionSettings";
+import { Palette, PenTool, Library, User, Database, Info, ShieldCheck, Bot, Archive, RotateCcw, Puzzle } from "lucide-react";
 
-type SettingsTab = "appearance" | "editor" | "library" | "ai" | "account" | "storage" | "backup" | "license" | "about";
+type SettingsTab = "appearance" | "editor" | "library" | "ai" | "account" | "storage" | "backup" | "extension" | "license" | "about";
 
 export default function SettingsPage() {
   const [activeTab, setActiveTab] = useState<SettingsTab>("appearance");
@@ -24,6 +25,7 @@ export default function SettingsPage() {
     { id: "account", label: "Account", icon: User },
     { id: "storage", label: "Storage", icon: Database },
     { id: "backup", label: "Backup & Restore", icon: Archive },
+    { id: "extension", label: "Browser Extension", icon: Puzzle },
     { id: "about", label: "About", icon: Info },
   ] as const;
 
@@ -60,6 +62,8 @@ export default function SettingsPage() {
         return <StorageSettings />;
       case "backup":
         return <BackupSettings />;
+      case "extension":
+        return <BrowserExtensionSettings />;
       case "license":
         return <LicenseSettings />;
       case "about":

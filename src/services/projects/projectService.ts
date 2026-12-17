@@ -41,7 +41,7 @@ const DEFAULT_PROJECTS: ProjectItem[] = [
 
 const STORAGE_KEY = "ai_prompt_library_workspaces_v1";
 
-function getStoredProjects(): ProjectItem[] {
+export function getStoredProjects(): ProjectItem[] {
   if (typeof window === "undefined") return DEFAULT_PROJECTS;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -61,6 +61,7 @@ function saveStoredProjects(projs: ProjectItem[]) {
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(projs));
+    window.dispatchEvent(new CustomEvent("prompty:library-changed"));
   } catch (e) {
     console.error("Error saving projects to storage:", e);
   }
