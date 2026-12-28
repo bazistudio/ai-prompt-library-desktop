@@ -57,7 +57,10 @@ export function UpdaterProvider({ children }: UpdaterProviderProps) {
   const isMountedRef = useRef(true);
   const requestSeqRef = useRef(0);
   const currentVersionRef = useRef<string | null>(currentVersion);
-  currentVersionRef.current = currentVersion;
+
+  useEffect(() => {
+    currentVersionRef.current = currentVersion;
+  }, [currentVersion]);
 
   const isTauri = useMemo(() => updaterService.isTauriRuntime(), []);
 
