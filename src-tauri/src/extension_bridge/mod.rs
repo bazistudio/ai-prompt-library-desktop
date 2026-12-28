@@ -6,24 +6,32 @@ pub mod state;
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 use auth::{AuthManager, ExtensionPairingStatus, PairingBootstrapResponse, WindowsCredentialStore};
 use origin_store::{
     FileOriginConfigStore, OriginConfigStore, OriginEnvironment, UnavailableOriginConfigStore,
 };
-use server::BridgeServerController;
-use state::{new_shared_snapshot, ExtensionBridgeStatus, ExtensionSnapshotPayload, SharedSnapshot};
+use server::{BridgeServerController, CaptureEmitter};
+use state::{
+    new_shared_snapshot, CaptureAck, CaptureBroker, ExtensionBridgeStatus,
+    ExtensionSnapshotPayload, SharedSnapshot,
+};
 
 /// Tauri-managed wrapper for the local Chrome Extension bridge.
 pub struct ExtensionBridgeManager {
     snapshot: SharedSnapshot,
     controller: BridgeServerController,
     auth: Arc<AuthManager>,
+    capture_broker: Arc<CaptureBroker>,
 }
 
 impl ExtensionBridgeManager {
     pub fn with_config_dir(config_dir: Option<PathBuf>) -> Self {
+        Self::with_app_handle(config_dir, None)
+    }
+
+    pub fn with_app_handle(config_dir: Option<PathBuf>, app_handle: Option<AppHandle>) -> Self {
         let snapshot = new_shared_snapshot();
         let store = Arc::new(WindowsCredentialStore::new());
         let origin_store: Arc<dyn OriginConfigStore> = match config_dir {
@@ -31,11 +39,30 @@ impl ExtensionBridgeManager {
             None => Arc::new(UnavailableOriginConfigStore),
         };
         let auth = Arc::new(AuthManager::new(store, origin_store));
+        let capture_broker = Arc::new(CaptureBroker::new());
+        let emitter: CaptureEmitter = match app_handle {
+            Some(handle) => Arc::new(move |ev| {
+                handle
+                    .emit("prompty:extension-capture", ev)
+                    .map_err(|e| e.to_string())
+            }),
+            None => Arc::new(|_| Err("Desktop WebView handle unavailable.".to_string())),
+        };
         Self {
             snapshot: Arc::clone(&snapshot),
-            controller: BridgeServerController::new(snapshot, Arc::clone(&auth)),
+            controller: BridgeServerController::with_capture(
+                snapshot,
+                Arc::clone(&auth),
+                Arc::clone(&capture_broker),
+                emitter,
+            ),
             auth,
+            capture_broker,
         }
+    }
+
+    pub fn ack_capture(&self, ack: CaptureAck) -> Result<(), String> {
+        self.capture_broker.complete_ack(ack)
     }
 
     pub fn start(&self, port: Option<u16>) -> Result<ExtensionBridgeStatus, String> {
@@ -210,6 +237,14 @@ pub fn sync_extension_snapshot(
     payload: ExtensionSnapshotPayload,
 ) -> Result<ExtensionBridgeStatus, String> {
     bridge.sync_snapshot(payload)
+}
+
+#[tauri::command]
+pub fn ack_extension_capture(
+    bridge: State<'_, ExtensionBridgeManager>,
+    ack: CaptureAck,
+) -> Result<(), String> {
+    bridge.ack_capture(ack)
 }
 
 #[tauri::command]

@@ -4,11 +4,11 @@
 mod extension_bridge;
 
 use extension_bridge::{
-    get_extension_bridge_status, get_extension_pairing_status, initialize_extension_pairing,
-    lock_extension_bridge, register_extension_origin, remove_extension_origin,
-    revoke_extension_pairing_token, rotate_extension_pairing_token, set_extension_allowed_origins,
-    start_extension_bridge, stop_extension_bridge, sync_extension_snapshot,
-    unlock_extension_bridge, ExtensionBridgeManager,
+    ack_extension_capture, get_extension_bridge_status, get_extension_pairing_status,
+    initialize_extension_pairing, lock_extension_bridge, register_extension_origin,
+    remove_extension_origin, revoke_extension_pairing_token, rotate_extension_pairing_token,
+    set_extension_allowed_origins, start_extension_bridge, stop_extension_bridge,
+    sync_extension_snapshot, unlock_extension_bridge, ExtensionBridgeManager,
 };
 use std::fs;
 use std::path::Path;
@@ -140,11 +140,15 @@ fn main() {
             remove_extension_origin,
             sync_extension_snapshot,
             lock_extension_bridge,
-            unlock_extension_bridge
+            unlock_extension_bridge,
+            ack_extension_capture
         ])
         .setup(|app| {
             let config_dir = app.path().app_config_dir().ok();
-            app.manage(ExtensionBridgeManager::with_config_dir(config_dir));
+            app.manage(ExtensionBridgeManager::with_app_handle(
+                config_dir,
+                Some(app.handle().clone()),
+            ));
             let handle = app.handle();
 
             // 1. File Menu

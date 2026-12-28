@@ -1,14 +1,18 @@
+use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 use tiny_http::{Header, Response, Server};
 
 use super::auth::AuthManager;
-use super::routes::{handle_request, RequestContext};
+use super::routes::{handle_capture_post, handle_request, RequestContext};
 use super::state::{
-    ExtensionBridgeConfig, ExtensionBridgeStatus, SharedSnapshot, DEFAULT_BRIDGE_PORT,
-    LOOPBACK_HOST,
+    CaptureBroker, ExtensionBridgeConfig, ExtensionBridgeStatus, ExtensionCaptureEvent,
+    SharedSnapshot, DEFAULT_BRIDGE_PORT, LOOPBACK_HOST, MAX_CAPTURE_BODY_BYTES,
 };
+
+pub type CaptureEmitter = Arc<dyn Fn(ExtensionCaptureEvent) -> Result<(), String> + Send + Sync>;
 
 struct RunningServer {
     server: Arc<Server>,
@@ -20,6 +24,8 @@ struct RunningServer {
 pub struct BridgeServerController {
     snapshot: SharedSnapshot,
     auth: Arc<AuthManager>,
+    capture_broker: Arc<CaptureBroker>,
+    capture_emitter: CaptureEmitter,
     config: Mutex<ExtensionBridgeConfig>,
     running: Arc<AtomicBool>,
     runtime: Mutex<Option<RunningServer>>,
@@ -27,10 +33,27 @@ pub struct BridgeServerController {
 }
 
 impl BridgeServerController {
+    #[cfg(test)]
     pub fn new(snapshot: SharedSnapshot, auth: Arc<AuthManager>) -> Self {
+        Self::with_capture(
+            snapshot,
+            auth,
+            Arc::new(CaptureBroker::new()),
+            Arc::new(|_| Err("Desktop WebView handle unavailable.".to_string())),
+        )
+    }
+
+    pub fn with_capture(
+        snapshot: SharedSnapshot,
+        auth: Arc<AuthManager>,
+        capture_broker: Arc<CaptureBroker>,
+        capture_emitter: CaptureEmitter,
+    ) -> Self {
         Self {
             snapshot,
             auth,
+            capture_broker,
+            capture_emitter,
             config: Mutex::new(ExtensionBridgeConfig::default()),
             running: Arc::new(AtomicBool::new(false)),
             runtime: Mutex::new(None),
@@ -95,11 +118,13 @@ impl BridgeServerController {
         let worker_running = Arc::clone(&self.running);
         let worker_snapshot = Arc::clone(&self.snapshot);
         let worker_auth = Arc::clone(&self.auth);
+        let worker_broker = Arc::clone(&self.capture_broker);
+        let worker_emitter = Arc::clone(&self.capture_emitter);
 
         let worker = thread::Builder::new()
             .name("extension-bridge-http".to_string())
             .spawn(move || {
-                for request in worker_server.incoming_requests() {
+                for mut request in worker_server.incoming_requests() {
                     if !worker_running.load(Ordering::SeqCst) {
                         break;
                     }
@@ -107,6 +132,7 @@ impl BridgeServerController {
                     let mut host_headers = Vec::new();
                     let mut origin_headers = Vec::new();
                     let mut auth_headers = Vec::new();
+                    let mut content_type_header: Option<String> = None;
 
                     for header in request.headers() {
                         if header.field.equiv("Host") {
@@ -115,19 +141,51 @@ impl BridgeServerController {
                             origin_headers.push(header.value.as_str().to_string());
                         } else if header.field.equiv("Authorization") {
                             auth_headers.push(header.value.as_str().to_string());
+                        } else if header.field.equiv("Content-Type") {
+                            content_type_header = Some(header.value.as_str().to_string());
                         }
                     }
 
+                    let method_str = request.method().as_str().to_string();
+                    let url_str = request.url().to_string();
+                    let is_prompts_route = url_str.split('?').next() == Some("/api/v1/prompts");
+
                     let ctx = RequestContext {
-                        method: request.method().as_str(),
-                        raw_url: request.url(),
+                        method: &method_str,
+                        raw_url: &url_str,
                         host_headers,
                         origin_headers,
                         auth_headers,
                         bound_port: actual_port,
                     };
 
-                    let route_res = handle_request(&ctx, &worker_snapshot, &worker_auth, true);
+                    let route_res = if method_str == "POST" {
+                        let mut buf = Vec::new();
+                        let _ = request
+                            .as_reader()
+                            .take((MAX_CAPTURE_BODY_BYTES + 1) as u64)
+                            .read_to_end(&mut buf);
+                        let body_too_large = buf.len() > MAX_CAPTURE_BODY_BYTES;
+                        let body_str = if body_too_large {
+                            String::new()
+                        } else {
+                            String::from_utf8_lossy(&buf).into_owned()
+                        };
+                        let emitter = Arc::clone(&worker_emitter);
+                        handle_capture_post(
+                            &ctx,
+                            content_type_header.as_deref(),
+                            &body_str,
+                            body_too_large,
+                            &worker_snapshot,
+                            &worker_auth,
+                            &worker_broker,
+                            move |ev| emitter(ev),
+                            Duration::from_secs(5),
+                        )
+                    } else {
+                        handle_request(&ctx, &worker_snapshot, &worker_auth, true)
+                    };
 
                     let mut response = Response::from_string(route_res.body)
                         .with_status_code(route_res.status_code);
@@ -151,16 +209,24 @@ impl BridgeServerController {
                         ) {
                             response.add_header(h);
                         }
-                        if let Ok(h) = Header::from_bytes(
-                            &b"Access-Control-Allow-Headers"[..],
-                            &b"Authorization"[..],
-                        ) {
+                        let allow_headers: &[u8] = if is_prompts_route {
+                            &b"Authorization, Content-Type"[..]
+                        } else {
+                            &b"Authorization"[..]
+                        };
+                        if let Ok(h) =
+                            Header::from_bytes(&b"Access-Control-Allow-Headers"[..], allow_headers)
+                        {
                             response.add_header(h);
                         }
-                        if let Ok(h) = Header::from_bytes(
-                            &b"Access-Control-Allow-Methods"[..],
-                            &b"GET, OPTIONS"[..],
-                        ) {
+                        let allow_methods: &[u8] = if is_prompts_route {
+                            &b"GET, POST, OPTIONS"[..]
+                        } else {
+                            &b"GET, OPTIONS"[..]
+                        };
+                        if let Ok(h) =
+                            Header::from_bytes(&b"Access-Control-Allow-Methods"[..], allow_methods)
+                        {
                             response.add_header(h);
                         }
                         if let Ok(h) = Header::from_bytes(&b"Vary"[..], &b"Origin"[..]) {

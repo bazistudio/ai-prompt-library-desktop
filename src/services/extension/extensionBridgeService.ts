@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { PromptItem, PromptVersion } from "@/services/prompts/promptService";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { createPrompt, type PromptItem, type PromptVersion } from "@/services/prompts/promptService";
 import { getStoredCategories, type CategoryItem } from "@/services/categories/categoryService";
 import type { SubcategoryItem } from "@/services/categories/subcategoryService";
 import { getStoredProjects, type ProjectItem } from "@/services/projects/projectService";
@@ -271,7 +272,152 @@ export function initExtensionBridgeSync(): () => void {
   window.addEventListener(LIBRARY_CHANGED_EVENT, handleLibraryChanged);
   window.addEventListener("app:lock-state-changed", handleLockStateChanged);
 
+  // Stage 3B-2: Listen for authenticated browser captures from Rust bridge and ACK after persistence
+  let unlistenCapture: UnlistenFn | null = null;
+  let disposed = false;
+  void listen<{
+    correlationId: string;
+    clientRequestId: string;
+    title: string;
+    content: string;
+    description?: string;
+    categoryId?: string;
+    subcategoryId?: string;
+    projectId?: string;
+    tags?: string[];
+  }>("prompty:extension-capture", async (event) => {
+    const payload = event.payload;
+    const sendAck = async (ack: {
+      correlationId: string;
+      ok: boolean;
+      promptId?: string;
+      errorCode?: string;
+      error?: string;
+    }) => {
+      try {
+        await invoke("ack_extension_capture", { ack });
+      } catch (err) {
+        console.warn("[ExtensionBridge] Failed to send capture ACK:", err);
+      }
+    };
+
+    if (!payload || !payload.correlationId) return;
+
+    if (isDesktopLocked()) {
+      await sendAck({
+        correlationId: payload.correlationId,
+        ok: false,
+        errorCode: "DESKTOP_LOCKED",
+        error: "Prompty Desktop is currently locked.",
+      });
+      return;
+    }
+
+    try {
+      const categories = getStoredCategories();
+      const projects = getStoredProjects();
+      const subcategories = safeReadArray<SubcategoryItem>(SUBCATEGORIES_KEY);
+
+      let resolvedCategoryName = "General";
+      let resolvedCategoryId: string | undefined = undefined;
+      if (payload.categoryId) {
+        const matchedCat = categories.find((c) => c.id === payload.categoryId);
+        if (!matchedCat) {
+          await sendAck({
+            correlationId: payload.correlationId,
+            ok: false,
+            errorCode: "INVALID_PAYLOAD",
+            error: "Selected category does not exist in Prompty Desktop.",
+          });
+          return;
+        }
+        resolvedCategoryId = matchedCat.id;
+        resolvedCategoryName = matchedCat.name;
+      }
+
+      let resolvedSubcategoryId: string | null = null;
+      if (payload.subcategoryId) {
+        const matchedSub = subcategories.find((s) => s.id === payload.subcategoryId);
+        if (!matchedSub || (resolvedCategoryId && matchedSub.category_id !== resolvedCategoryId)) {
+          await sendAck({
+            correlationId: payload.correlationId,
+            ok: false,
+            errorCode: "INVALID_PAYLOAD",
+            error: "Selected subcategory does not belong to the chosen category.",
+          });
+          return;
+        }
+        resolvedSubcategoryId = matchedSub.id;
+      }
+
+      let resolvedProjectId = "proj_default";
+      if (payload.projectId) {
+        const matchedProj = projects.find((p) => p.id === payload.projectId);
+        if (!matchedProj) {
+          await sendAck({
+            correlationId: payload.correlationId,
+            ok: false,
+            errorCode: "INVALID_PAYLOAD",
+            error: "Selected project does not exist in Prompty Desktop.",
+          });
+          return;
+        }
+        resolvedProjectId = matchedProj.id;
+      }
+
+      const tags = Array.isArray(payload.tags) ? [...payload.tags] : [];
+      if (!tags.includes("captured")) {
+        tags.unshift("captured");
+      }
+
+      const created = await createPrompt({
+        title: payload.title,
+        content: payload.content,
+        description: payload.description,
+        category: resolvedCategoryName,
+        categoryId: resolvedCategoryId,
+        subcategoryId: resolvedSubcategoryId,
+        projectId: resolvedProjectId,
+        tags,
+      });
+
+      if (!created.success || !created.promptId) {
+        await sendAck({
+          correlationId: payload.correlationId,
+          ok: false,
+          errorCode: "INTERNAL_ERROR",
+          error: "Desktop failed to persist captured prompt.",
+        });
+        return;
+      }
+
+      await sendAck({
+        correlationId: payload.correlationId,
+        ok: true,
+        promptId: created.promptId,
+      });
+    } catch (err) {
+      await sendAck({
+        correlationId: payload.correlationId,
+        ok: false,
+        errorCode: "INTERNAL_ERROR",
+        error: err instanceof Error ? err.message : "Unexpected desktop persistence error.",
+      });
+    }
+  }).then((unlisten) => {
+    if (disposed) {
+      unlisten();
+    } else {
+      unlistenCapture = unlisten;
+    }
+  });
+
   return () => {
+    disposed = true;
+    if (unlistenCapture) {
+      unlistenCapture();
+      unlistenCapture = null;
+    }
     cancelPendingSnapshotSync();
     window.removeEventListener(LIBRARY_CHANGED_EVENT, handleLibraryChanged);
     window.removeEventListener("app:lock-state-changed", handleLockStateChanged);

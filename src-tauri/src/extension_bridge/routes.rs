@@ -3,6 +3,7 @@ use std::collections::HashSet;
 
 use super::auth::{validate_host, AuthManager};
 use super::state::{
+    BeginCaptureOutcome, CaptureBroker, ExtensionCaptureEvent, ExtensionCaptureRequest,
     ExtensionCategory, ExtensionProject, ExtensionPrompt, ExtensionSubcategory, SharedSnapshot,
     EXTENSION_API_VERSION,
 };
@@ -625,5 +626,157 @@ pub fn handle_request(
             "Only GET and OPTIONS requests are supported on this read-only API.",
             cors_origin,
         ),
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CaptureSuccessResponse {
+    api_version: &'static str,
+    status: &'static str,
+    prompt_id: String,
+    duplicate: bool,
+}
+
+/// Stage 3B-2: Authenticated POST /api/v1/prompts handler with bounded body,
+/// strict Content-Type, within-session idempotency, and Tauri persistence ACK.
+pub fn handle_capture_post<F>(
+    ctx: &RequestContext<'_>,
+    content_type: Option<&str>,
+    body: &str,
+    body_too_large: bool,
+    snapshot: &SharedSnapshot,
+    auth: &AuthManager,
+    broker: &CaptureBroker,
+    emit_capture: F,
+    ack_timeout: std::time::Duration,
+) -> RouteResponse
+where
+    F: FnOnce(ExtensionCaptureEvent) -> Result<(), String>,
+{
+    if validate_host(&ctx.host_headers, ctx.bound_port).is_err() {
+        return json_error(403, "FORBIDDEN_HOST_OR_ORIGIN", "Request Host header is not permitted.", None);
+    }
+    let cors_origin = match auth.check_origin(&ctx.origin_headers) {
+        Ok(origin) => origin,
+        Err(_) => {
+            return json_error(403, "FORBIDDEN_HOST_OR_ORIGIN", "Request Origin is not paired or not permitted.", None);
+        }
+    };
+
+    let (path, raw_query) = split_path_and_query(ctx.raw_url);
+    if path != "/api/v1/prompts" {
+        return json_error(405, "METHOD_NOT_ALLOWED", "POST is only supported on /api/v1/prompts.", cors_origin);
+    }
+    if reject_any_query(raw_query).is_err() {
+        return json_error(400, "INVALID_QUERY_PARAM", "Query parameters are not supported on POST /api/v1/prompts.", cors_origin);
+    }
+
+    match auth.authenticate_request(&ctx.auth_headers) {
+        Ok(()) => {}
+        Err("RATE_LIMITED") => {
+            return json_error(429, "RATE_LIMITED", "Too many authentication failures. Please try again later.", cors_origin);
+        }
+        Err(_) => {
+            return json_error(401, "UNAUTHORIZED", "Missing or invalid Bearer authentication token.", cors_origin);
+        }
+    }
+
+    let is_locked = snapshot.read().map(|g| g.is_locked).unwrap_or(true);
+    if is_locked {
+        return json_error(423, "DESKTOP_LOCKED", "Prompty Desktop is currently locked.", cors_origin);
+    }
+
+    let ct_valid = content_type
+        .map(|ct| ct.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/json"))
+        .unwrap_or(false);
+    if !ct_valid {
+        return json_error(415, "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json.", cors_origin);
+    }
+
+    if body_too_large {
+        return json_error(413, "PAYLOAD_TOO_LARGE", "Request body exceeds maximum allowed size (64 KiB).", cors_origin);
+    }
+
+    let req: ExtensionCaptureRequest = match serde_json::from_str(body) {
+        Ok(parsed) => parsed,
+        Err(_) => return json_error(400, "INVALID_PAYLOAD", "Malformed or invalid JSON capture payload.", cors_origin),
+    };
+
+    if let Err(msg) = req.validate() {
+        return json_error(400, "INVALID_PAYLOAD", msg, cors_origin);
+    }
+
+    let client_req_id = req.client_request_id.trim().to_string();
+    let fingerprint = req.fingerprint();
+
+    let (correlation_id, rx) = match broker.begin_capture(&client_req_id, fingerprint) {
+        Ok(BeginCaptureOutcome::Proceed { correlation_id, rx }) => (correlation_id, rx),
+        Ok(BeginCaptureOutcome::InFlight) => {
+            return json_error(409, "CAPTURE_IN_FLIGHT", "A capture with this clientRequestId is already in progress.", cors_origin);
+        }
+        Ok(BeginCaptureOutcome::Duplicate(prompt_id)) => {
+            let resp = CaptureSuccessResponse {
+                api_version: EXTENSION_API_VERSION,
+                status: "saved",
+                prompt_id,
+                duplicate: true,
+            };
+            return json_ok(&resp, cors_origin);
+        }
+        Ok(BeginCaptureOutcome::Mismatch) => {
+            return json_error(409, "IDEMPOTENCY_KEY_MISMATCH", "clientRequestId was already used with a different payload.", cors_origin);
+        }
+        Err(_) => {
+            return json_error(500, "INTERNAL_ERROR", "Capture broker unavailable.", cors_origin);
+        }
+    };
+
+    let event = ExtensionCaptureEvent {
+        correlation_id: correlation_id.clone(),
+        client_request_id: client_req_id.clone(),
+        title: req.title.trim().to_string(),
+        content: req.content,
+        description: req.description.map(|d| d.trim().to_string()).filter(|d| !d.is_empty()),
+        category_id: req.category_id.filter(|s| !s.trim().is_empty()),
+        subcategory_id: req.subcategory_id.filter(|s| !s.trim().is_empty()),
+        project_id: req.project_id.filter(|s| !s.trim().is_empty()),
+        tags: req.tags,
+    };
+
+    if emit_capture(event).is_err() {
+        broker.cancel_pending(&correlation_id, &client_req_id);
+        return json_error(503, "DESKTOP_UNAVAILABLE", "Prompty Desktop window is unavailable to receive captures.", cors_origin);
+    }
+
+    match rx.recv_timeout(ack_timeout) {
+        Ok(ack) if ack.ok => {
+            let resp = CaptureSuccessResponse {
+                api_version: EXTENSION_API_VERSION,
+                status: "saved",
+                prompt_id: ack.prompt_id.unwrap_or_default(),
+                duplicate: false,
+            };
+            let body = serde_json::to_string(&resp).unwrap_or_else(|_| "{}".to_string());
+            RouteResponse {
+                status_code: 201,
+                content_type: "application/json",
+                body,
+                allow_header: None,
+                cors_allow_origin: cors_origin,
+            }
+        }
+        Ok(ack) => {
+            let (status, code, msg) = match ack.error_code.as_deref() {
+                Some("DESKTOP_LOCKED") => (423, "DESKTOP_LOCKED", "Prompty Desktop is currently locked."),
+                Some("INVALID_PAYLOAD") => (400, "INVALID_PAYLOAD", "Desktop rejected the capture payload."),
+                _ => (500, "INTERNAL_ERROR", "Desktop failed to persist the captured prompt."),
+            };
+            json_error(status, code, msg, cors_origin)
+        }
+        Err(_) => {
+            broker.cancel_pending(&correlation_id, &client_req_id);
+            json_error(504, "GATEWAY_TIMEOUT", "Timed out waiting for Prompty Desktop to persist capture.", cors_origin)
+        }
     }
 }

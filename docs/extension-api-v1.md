@@ -163,3 +163,33 @@ All `4xx` and `5xx` responses return:
 | `423 Locked` | `DESKTOP_LOCKED` | Desktop application Lock Screen is active. |
 | `429 Too Many Requests` | `RATE_LIMITED` | Too many failed auth attempts or excessive polling (if rate limiting is enabled). |
 | `500 Internal Server Error` | `INTERNAL_ERROR` | Unexpected bridge serialization or lock error (no stack traces leaked). |
+
+
+---
+
+## Stage 3B-2 — Authenticated Capture Write Endpoint
+
+### `POST /api/v1/prompts`
+
+Persists an explicitly user-captured text selection into Prompty Desktop via `createPrompt()` with synchronous Tauri persistence acknowledgment (never returns HTTP 201 before persistence succeeds).
+
+- **Required Headers:**
+  - `Host: 127.0.0.1:47821`
+  - `Origin: chrome-extension://<registered-extension-id>`
+  - `Authorization: Bearer <token>`
+  - `Content-Type: application/json`
+- **Maximum Request Body:** `65,536` bytes (64 KiB) — larger bodies return `413 PAYLOAD_TOO_LARGE`.
+- **CORS:** Exact registered `Origin` only (`Access-Control-Allow-Methods: GET, POST, OPTIONS`, `Access-Control-Allow-Headers: Authorization, Content-Type`).
+- **Request Body (`camelCase`, unknown fields rejected):**
+  - `clientRequestId` (required, 1–128 chars, within-session idempotency key)
+  - `title` (required, 1–200 chars)
+  - `content` (required, 1–32,768 chars)
+  - `description` (optional, max 500 chars)
+  - `categoryId` (optional, validated authoritatively by Desktop)
+  - `subcategoryId` (optional, validated against parent `categoryId` by Desktop)
+  - `projectId` (optional, validated authoritatively by Desktop)
+  - `tags` (optional array, max 10 tags, 1–50 chars each)
+- **Responses:**
+  - `201 Created`: `{ "apiVersion": "1.0", "status": "saved", "promptId": "...", "duplicate": false }`
+  - `200 OK`: `{ "apiVersion": "1.0", "status": "saved", "promptId": "...", "duplicate": true }` (within-session idempotent replay)
+  - `400 INVALID_PAYLOAD`, `401 UNAUTHORIZED`, `403 FORBIDDEN_HOST_OR_ORIGIN`, `409 CAPTURE_IN_FLIGHT` / `IDEMPOTENCY_KEY_MISMATCH`, `413 PAYLOAD_TOO_LARGE`, `415 UNSUPPORTED_MEDIA_TYPE`, `423 DESKTOP_LOCKED`, `429 RATE_LIMITED`, `503 DESKTOP_UNAVAILABLE`, `504 GATEWAY_TIMEOUT`.

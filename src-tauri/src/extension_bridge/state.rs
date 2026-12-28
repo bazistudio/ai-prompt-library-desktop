@@ -269,3 +269,221 @@ pub type SharedSnapshot = Arc<RwLock<ExtensionSnapshot>>;
 pub fn new_shared_snapshot() -> SharedSnapshot {
     Arc::new(RwLock::new(ExtensionSnapshot::default()))
 }
+
+// --- Stage 3B-2: Authenticated Browser Capture & Persistence ACK ---
+
+pub const MAX_CAPTURE_BODY_BYTES: usize = 65_536;
+pub const MAX_CAPTURE_TITLE_CHARS: usize = 200;
+pub const MAX_CAPTURE_CONTENT_CHARS: usize = 32_768;
+pub const MAX_CAPTURE_DESC_CHARS: usize = 500;
+pub const MAX_CAPTURE_TAGS: usize = 10;
+pub const MAX_CAPTURE_TAG_CHARS: usize = 50;
+pub const MAX_IDEMPOTENCY_ENTRIES: usize = 100;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExtensionCaptureRequest {
+    pub client_request_id: String,
+    pub title: String,
+    pub content: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub category_id: Option<String>,
+    #[serde(default)]
+    pub subcategory_id: Option<String>,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+impl ExtensionCaptureRequest {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let req_id = self.client_request_id.trim();
+        if req_id.is_empty() || req_id.len() > 128 || req_id.chars().any(|c| c.is_control()) {
+            return Err("Invalid clientRequestId.");
+        }
+        let title = self.title.trim();
+        if title.is_empty() || title.chars().count() > MAX_CAPTURE_TITLE_CHARS {
+            return Err("Title must be between 1 and 200 characters.");
+        }
+        if self.content.trim().is_empty() || self.content.chars().count() > MAX_CAPTURE_CONTENT_CHARS
+        {
+            return Err("Content must be between 1 and 32768 characters.");
+        }
+        if let Some(ref desc) = self.description {
+            if desc.chars().count() > MAX_CAPTURE_DESC_CHARS {
+                return Err("Description exceeds 500 characters.");
+            }
+        }
+        if self.tags.len() > MAX_CAPTURE_TAGS {
+            return Err("Too many tags (maximum 10).");
+        }
+        for tag in &self.tags {
+            if tag.trim().is_empty() || tag.chars().count() > MAX_CAPTURE_TAG_CHARS {
+                return Err("Each tag must be 1 to 50 characters.");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn fingerprint(&self) -> u64 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        self.title.trim().hash(&mut h);
+        self.content.hash(&mut h);
+        self.description.hash(&mut h);
+        self.category_id.hash(&mut h);
+        self.subcategory_id.hash(&mut h);
+        self.project_id.hash(&mut h);
+        self.tags.hash(&mut h);
+        h.finish()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionCaptureEvent {
+    pub correlation_id: String,
+    pub client_request_id: String,
+    pub title: String,
+    pub content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subcategory_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureAck {
+    pub correlation_id: String,
+    pub ok: bool,
+    #[serde(default)]
+    pub prompt_id: Option<String>,
+    #[serde(default)]
+    pub error_code: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+enum IdempotencyState {
+    InFlight,
+    Saved(String),
+}
+
+#[derive(Debug, Clone)]
+struct IdempotencyEntry {
+    fingerprint: u64,
+    state: IdempotencyState,
+}
+
+pub enum BeginCaptureOutcome {
+    Proceed {
+        correlation_id: String,
+        rx: std::sync::mpsc::Receiver<CaptureAck>,
+    },
+    InFlight,
+    Duplicate(String),
+    Mismatch,
+}
+
+#[derive(Default)]
+struct CaptureBrokerInner {
+    next_seq: u64,
+    pending: std::collections::HashMap<String, (String, std::sync::mpsc::SyncSender<CaptureAck>)>,
+    idempotency: std::collections::HashMap<String, IdempotencyEntry>,
+    order: std::collections::VecDeque<String>,
+}
+
+#[derive(Default)]
+pub struct CaptureBroker {
+    inner: std::sync::Mutex<CaptureBrokerInner>,
+}
+
+impl CaptureBroker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn begin_capture(&self, client_request_id: &str, fingerprint: u64) -> Result<BeginCaptureOutcome, String> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Capture broker lock poisoned".to_string())?;
+
+        if let Some(existing) = guard.idempotency.get(client_request_id) {
+            if existing.fingerprint != fingerprint {
+                return Ok(BeginCaptureOutcome::Mismatch);
+            }
+            return match &existing.state {
+                IdempotencyState::InFlight => Ok(BeginCaptureOutcome::InFlight),
+                IdempotencyState::Saved(pid) => Ok(BeginCaptureOutcome::Duplicate(pid.clone())),
+            };
+        }
+
+        if guard.order.len() >= MAX_IDEMPOTENCY_ENTRIES {
+            if let Some(oldest) = guard.order.pop_front() {
+                guard.idempotency.remove(&oldest);
+            }
+        }
+
+        guard.next_seq = guard.next_seq.wrapping_add(1);
+        let correlation_id = format!("cap_{}", guard.next_seq);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        guard.idempotency.insert(
+            client_request_id.to_string(),
+            IdempotencyEntry {
+                fingerprint,
+                state: IdempotencyState::InFlight,
+            },
+        );
+        guard.order.push_back(client_request_id.to_string());
+        guard
+            .pending
+            .insert(correlation_id.clone(), (client_request_id.to_string(), tx));
+
+        Ok(BeginCaptureOutcome::Proceed { correlation_id, rx })
+    }
+
+    pub fn complete_ack(&self, ack: CaptureAck) -> Result<(), String> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Capture broker lock poisoned".to_string())?;
+
+        if let Some((client_req_id, tx)) = guard.pending.remove(&ack.correlation_id) {
+            if ack.ok {
+                if let (Some(pid), Some(entry)) = (
+                    ack.prompt_id.clone(),
+                    guard.idempotency.get_mut(&client_req_id),
+                ) {
+                    entry.state = IdempotencyState::Saved(pid);
+                }
+            } else {
+                guard.idempotency.remove(&client_req_id);
+            }
+            let _ = tx.send(ack);
+        }
+        Ok(())
+    }
+
+    pub fn cancel_pending(&self, correlation_id: &str, client_request_id: &str) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.pending.remove(correlation_id);
+            if let Some(entry) = guard.idempotency.get(client_request_id) {
+                if matches!(entry.state, IdempotencyState::InFlight) {
+                    guard.idempotency.remove(client_request_id);
+                }
+            }
+        }
+    }
+}
