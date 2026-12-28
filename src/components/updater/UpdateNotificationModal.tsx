@@ -16,6 +16,11 @@ export const UpdateNotificationModal: React.FC<UpdateNotificationModalProps> = (
   const isDownloading = updater.status === "downloading";
   const isUpToDate = updater.status === "up-to-date" && !updater.availableVersion;
   const isDownloaded = updater.status === "downloaded" && !!updater.availableVersion;
+  const isError =
+    updater.status === "check-failed" ||
+    updater.status === "download-failed" ||
+    updater.status === "error";
+  const versionDisplay = updater.currentVersion ? `v${updater.currentVersion}` : "Unknown";
 
   return (
     <div
@@ -28,6 +33,8 @@ export const UpdateNotificationModal: React.FC<UpdateNotificationModalProps> = (
           <div className="h-10 w-10 rounded-xl bg-primary/15 border border-primary/30 flex items-center justify-center text-primary flex-shrink-0">
             {isChecking || isDownloading ? (
               <RefreshCw className="h-5 w-5 animate-spin" />
+            ) : isError ? (
+              <AlertCircle className="h-5 w-5 text-amber-500" />
             ) : isUpToDate ? (
               <CheckCircle className="h-5 w-5 text-emerald-500" />
             ) : (
@@ -40,6 +47,10 @@ export const UpdateNotificationModal: React.FC<UpdateNotificationModalProps> = (
                 ? "Checking for Updates..."
                 : isDownloading
                 ? `Downloading Update (${updater.downloadProgress}%)...`
+                : isError
+                ? updater.status === "download-failed"
+                  ? "Update Download Failed"
+                  : "Update Check Failed"
                 : isUpToDate
                 ? "You're Up to Date"
                 : isDownloaded
@@ -52,11 +63,15 @@ export const UpdateNotificationModal: React.FC<UpdateNotificationModalProps> = (
                   ? "Contacting GitHub Releases repository..."
                   : isDownloading
                   ? `Downloading v${updater.availableVersion} in the background.`
+                  : isError
+                  ? updater.error || "Unable to complete update operation."
                   : isUpToDate
-                  ? `AI Prompt Library v${updater.currentVersion} is the latest version.`
+                  ? updater.currentVersion
+                    ? `AI Prompt Library v${updater.currentVersion} is the latest version.`
+                    : "AI Prompt Library is the latest version."
                   : isDownloaded
                   ? `AI Prompt Library v${updater.availableVersion} is downloaded and verified.`
-                  : `Currently installed version: v${updater.currentVersion}`)}
+                  : `Currently installed version: ${versionDisplay}`)}
             </p>
           </div>
         </div>
@@ -77,7 +92,7 @@ export const UpdateNotificationModal: React.FC<UpdateNotificationModalProps> = (
         <div className="mt-4 p-3 rounded-xl bg-muted/40 border border-border/60 flex items-center justify-between text-xs">
           <div className="flex flex-col">
             <span className="text-[10px] text-muted-foreground uppercase font-semibold tracking-wider">Installed</span>
-            <span className="font-mono font-medium text-foreground">v{updater.currentVersion}</span>
+            <span className="font-mono font-medium text-foreground">{versionDisplay}</span>
           </div>
           <div className="flex items-center text-primary px-2">
             <ArrowRight className="h-4 w-4" />
@@ -129,6 +144,25 @@ export const UpdateNotificationModal: React.FC<UpdateNotificationModalProps> = (
 
       {/* Action Buttons */}
       <div className="mt-4 flex items-center justify-end gap-2.5">
+        {isError && (
+          <>
+            <button
+              type="button"
+              onClick={updater.dismissModal}
+              className="px-3.5 py-2 rounded-xl text-xs font-semibold border border-border bg-background hover:bg-muted text-foreground transition-all cursor-pointer"
+            >
+              Close
+            </button>
+            <button
+              type="button"
+              onClick={() => updater.checkForUpdatesManual()}
+              className="px-4 py-2 rounded-xl text-xs font-semibold bg-primary text-primary-foreground hover:bg-primary/90 transition-all cursor-pointer shadow-sm"
+            >
+              Try Again
+            </button>
+          </>
+        )}
+
         {isUpToDate && (
           <button
             type="button"

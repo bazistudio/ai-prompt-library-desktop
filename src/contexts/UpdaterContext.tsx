@@ -15,13 +15,15 @@ export type UpdaterStatus =
   | "available"
   | "downloading"
   | "downloaded"
+  | "download-failed"
+  | "check-failed"
   | "installing"
   | "error";
 
 export interface AutoUpdaterState {
   status: UpdaterStatus;
   isTauri: boolean;
-  currentVersion: string;
+  currentVersion: string | null;
   availableVersion: string | null;
   releaseNotes: string | null;
   downloadProgress: number; // 0 to 100
@@ -42,7 +44,7 @@ interface UpdaterProviderProps {
 
 export function UpdaterProvider({ children }: UpdaterProviderProps) {
   const [status, setStatus] = useState<UpdaterStatus>("idle");
-  const [currentVersion, setCurrentVersion] = useState<string>("2.0.4");
+  const [currentVersion, setCurrentVersion] = useState<string | null>(null);
   const [availableVersion, setAvailableVersion] = useState<string | null>(null);
   const [releaseNotes, setReleaseNotes] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<number>(0);
@@ -52,12 +54,21 @@ export function UpdaterProvider({ children }: UpdaterProviderProps) {
   const [isManualChecking, setIsManualChecking] = useState<boolean>(false);
 
   const hasStartupCheckedRef = useRef(false);
-  const currentVersionRef = useRef(currentVersion);
+  const isMountedRef = useRef(true);
+  const requestSeqRef = useRef(0);
+  const currentVersionRef = useRef<string | null>(currentVersion);
   currentVersionRef.current = currentVersion;
 
   const isTauri = useMemo(() => updaterService.isTauriRuntime(), []);
 
-  // Initialize version on mount
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  // Initialize version on mount from Tauri runtime (no fabricated fallback)
   useEffect(() => {
     if (!isTauri) return;
     let isMounted = true;
@@ -75,56 +86,72 @@ export function UpdaterProvider({ children }: UpdaterProviderProps) {
 
   const executeUpdateCheck = useCallback(async (isManual: boolean = false) => {
     if (!isTauri) {
-      if (isManual) {
+      if (isManual && isMountedRef.current) {
         setIsModalOpen(true);
+        setStatus("check-failed");
+        setError("Updates are only available in the installed desktop application.");
         setManualMessage("Updates are only available in the installed desktop application.");
       }
       return;
     }
 
-    if (isManual) {
-      setIsModalOpen(true);
-      setIsManualChecking(true);
-      setManualMessage("Checking for updates from GitHub Releases...");
+    const requestId = ++requestSeqRef.current;
+
+    if (isMountedRef.current) {
+      if (isManual) {
+        setIsModalOpen(true);
+        setIsManualChecking(true);
+        setManualMessage("Checking for updates from GitHub Releases...");
+      }
       setError(null);
+      setStatus("checking");
     }
 
-    setStatus("checking");
-
-    // Timeout safety: 60 seconds search timeout
-    const timeoutPromise = new Promise<{ timeout: true }>((resolve) =>
-      setTimeout(() => resolve({ timeout: true }), 60000)
-    );
-
     try {
-      const checkPromise = updaterService.checkForUpdate();
-      const result = await Promise.race([checkPromise, timeoutPromise]);
+      const result = await updaterService.checkForUpdate();
 
-      if (result && "timeout" in result) {
-        setStatus("up-to-date");
-        setIsManualChecking(false);
-        setManualMessage(`Search timed out. You are currently on v${currentVersionRef.current}.`);
+      if (!isMountedRef.current || requestSeqRef.current !== requestId) {
         return;
       }
 
-      const updateInfo = result;
+      if (result.outcome === "STALE") {
+        return;
+      }
 
-      if (!updateInfo || !updateInfo.available || !updateInfo.version) {
-        setStatus("up-to-date");
+      if (result.outcome === "CHECK_FAILED") {
+        setStatus("check-failed");
+        setError(result.message);
         setIsManualChecking(false);
         if (isManual) {
-          setManualMessage(`Your application is already up to date (v${currentVersionRef.current}).`);
+          setManualMessage(result.message);
         }
         return;
       }
 
-      // Update is available
-      const nextVersion = updateInfo.version;
+      if (result.currentVersion) {
+        setCurrentVersion(result.currentVersion);
+      }
+
+      if (result.outcome === "UP_TO_DATE") {
+        const versionLabel = result.currentVersion ?? currentVersionRef.current;
+        setStatus("up-to-date");
+        setError(null);
+        setIsManualChecking(false);
+        if (isManual) {
+          setManualMessage(
+            versionLabel
+              ? `Your application is already up to date (v${versionLabel}).`
+              : "Your application is already up to date."
+          );
+        }
+        return;
+      }
+
+      // UPDATE_AVAILABLE
+      const nextVersion = result.version;
       setStatus("available");
       setAvailableVersion(nextVersion);
-      if (updateInfo.body) {
-        setReleaseNotes(updateInfo.body);
-      }
+      setReleaseNotes(result.body ?? null);
       if (isManual) {
         setManualMessage(`New update available: v${nextVersion}. Starting background download...`);
       }
@@ -132,7 +159,10 @@ export function UpdaterProvider({ children }: UpdaterProviderProps) {
       // Begin background download with percentage progress
       setStatus("downloading");
       setDownloadProgress(10); // Start at 10%
-      const success = await updaterService.downloadUpdate((downloaded, total) => {
+      const downloadResult = await updaterService.downloadUpdate((downloaded, total) => {
+        if (!isMountedRef.current || requestSeqRef.current !== requestId) {
+          return;
+        }
         if (total && total > 0) {
           const rawPct = Math.round((downloaded / total) * 100);
           const pct = Math.max(10, Math.min(100, rawPct));
@@ -140,25 +170,33 @@ export function UpdaterProvider({ children }: UpdaterProviderProps) {
         }
       });
 
+      if (!isMountedRef.current || requestSeqRef.current !== requestId) {
+        return;
+      }
+
       setIsManualChecking(false);
 
-      if (success) {
+      if (downloadResult.outcome === "DOWNLOADED") {
         setStatus("downloaded");
         setDownloadProgress(100);
+        setError(null);
         setIsModalOpen(true);
         if (isManual) {
           setManualMessage(`Update v${nextVersion} downloaded successfully. Ready to install!`);
         }
       } else {
-        setStatus("error");
-        setError("Failed to download update package.");
+        setStatus("download-failed");
+        setError(downloadResult.message);
         if (isManual) {
-          setManualMessage("Failed to download the update.");
+          setManualMessage(`Download failed: ${downloadResult.message}`);
         }
       }
     } catch (err) {
+      if (!isMountedRef.current || requestSeqRef.current !== requestId) {
+        return;
+      }
       setIsManualChecking(false);
-      setStatus("error");
+      setStatus("check-failed");
       const msg = err instanceof Error ? err.message : "Update check failed";
       setError(msg);
       if (isManual) {
@@ -192,18 +230,22 @@ export function UpdaterProvider({ children }: UpdaterProviderProps) {
 
     let unlisten: (() => void) | undefined;
     if (isTauri) {
-      import("@tauri-apps/api/event").then(({ listen }) => {
-        if (isCancelled) return;
-        listen("trigger-check-updates", () => {
-          executeUpdateCheck(true);
-        }).then((unsub) => {
-          if (isCancelled) {
-            unsub();
-          } else {
-            unlisten = unsub;
-          }
+      import("@tauri-apps/api/event")
+        .then(({ listen }) => {
+          if (isCancelled) return;
+          return listen("trigger-check-updates", () => {
+            executeUpdateCheck(true);
+          }).then((unsub) => {
+            if (isCancelled) {
+              unsub();
+            } else {
+              unlisten = unsub;
+            }
+          });
+        })
+        .catch((err) => {
+          console.warn("[Updater] Failed to register Tauri update event listener:", err);
         });
-      });
     }
 
     return () => {
@@ -227,6 +269,7 @@ export function UpdaterProvider({ children }: UpdaterProviderProps) {
       setStatus("installing");
       await updaterService.installAndRelaunch();
     } catch (err) {
+      if (!isMountedRef.current) return;
       setStatus("error");
       setError(err instanceof Error ? err.message : "Failed to install update");
     }

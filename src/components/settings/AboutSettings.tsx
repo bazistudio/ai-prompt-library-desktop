@@ -34,9 +34,10 @@ export function AboutSettings() {
   ];
 
   const isDownloading = updater.status === "downloading";
-  const isDownloaded = updater.status === "downloaded" || updater.isModalOpen;
+  const isDownloaded = updater.status === "downloaded";
   const isChecking = updater.status === "checking" || updater.isManualChecking;
   const isInstalling = updater.status === "installing";
+  const versionDisplay = updater.currentVersion ? `v${updater.currentVersion}` : "Version unavailable";
 
   const openExternalUrl = async (url: string) => {
     try {
@@ -64,7 +65,7 @@ export function AboutSettings() {
           <div>
             <h1 className="text-xl font-bold text-foreground">AI Prompt Library Desktop</h1>
             <p className="text-xs text-muted-foreground mt-0.5">
-              Private Offline Prompt Workspace · <span className="font-mono font-semibold text-primary">v{updater.currentVersion}</span>
+              Private Offline Prompt Workspace · <span className="font-mono font-semibold text-primary">{versionDisplay}</span>
             </p>
           </div>
         </div>
@@ -93,7 +94,12 @@ export function AboutSettings() {
                 <span className="text-xs font-bold text-foreground">Automatic Update Engine</span>
               </div>
               <p className="text-xs text-muted-foreground">
-                {updater.manualMessage || (isChecking ? "Checking for latest release..." : `Currently installed version is v${updater.currentVersion}.`)}
+                {updater.manualMessage ||
+                  (isChecking
+                    ? "Checking for latest release..."
+                    : updater.currentVersion
+                    ? `Currently installed version is v${updater.currentVersion}.`
+                    : "Installed version could not be resolved.")}
               </p>
             </div>
 
