@@ -1344,4 +1344,115 @@ mod tests {
         let stopped = controller1.stop().unwrap();
         assert!(!stopped.running);
     }
+
+    #[test]
+    fn test_stage3b2_post_capture_auth_validation_idempotency_and_ack() {
+        use super::routes::handle_capture_post;
+        use super::state::{CaptureAck, CaptureBroker};
+        use std::time::Duration;
+
+        let shared = new_shared_snapshot();
+        let auth = new_test_auth();
+        let token = auth.initialize_pairing().unwrap().token;
+        let origin = "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        auth.set_allowed_origins(vec![origin.to_string()]).unwrap();
+        let broker = Arc::new(CaptureBroker::new());
+
+        let valid_body = r#"{"clientRequestId":"req-001","title":"Saved Idea","content":"Hello from AI","tags":["captured"]}"#;
+
+        // 1. Missing/invalid auth -> 401
+        let unauth_ctx = make_ctx("POST", "/api/v1/prompts", 47821, None, Some(origin));
+        let r_unauth = handle_capture_post(&unauth_ctx, Some("application/json"), valid_body, false, &shared, &auth, &broker, |_| Ok(()), Duration::from_millis(50));
+        assert_eq!(r_unauth.status_code, 401);
+
+        // 2. Unpaired origin -> 403
+        let bearer = format!("Bearer {}", token);
+        let bad_origin_ctx = make_ctx("POST", "/api/v1/prompts", 47821, Some(&bearer), Some("https://evil.example"));
+        let r_origin = handle_capture_post(&bad_origin_ctx, Some("application/json"), valid_body, false, &shared, &auth, &broker, |_| Ok(()), Duration::from_millis(50));
+        assert_eq!(r_origin.status_code, 403);
+
+        // 3. Desktop locked -> 423
+        shared.write().unwrap().is_locked = true;
+        let ok_ctx = make_ctx("POST", "/api/v1/prompts", 47821, Some(&bearer), Some(origin));
+        let r_locked = handle_capture_post(&ok_ctx, Some("application/json"), valid_body, false, &shared, &auth, &broker, |_| Ok(()), Duration::from_millis(50));
+        assert_eq!(r_locked.status_code, 423);
+        shared.write().unwrap().is_locked = false;
+
+        // 4. Invalid Content-Type -> 415
+        let r_ct = handle_capture_post(&ok_ctx, Some("text/plain"), valid_body, false, &shared, &auth, &broker, |_| Ok(()), Duration::from_millis(50));
+        assert_eq!(r_ct.status_code, 415);
+
+        // 5. Oversized body (>64 KiB) -> 413
+        let r_big = handle_capture_post(&ok_ctx, Some("application/json"), "", true, &shared, &auth, &broker, |_| Ok(()), Duration::from_millis(50));
+        assert_eq!(r_big.status_code, 413);
+
+        // 6. Unknown JSON field (deny_unknown_fields) -> 400
+        let unknown_field_body = r#"{"clientRequestId":"req-u","title":"T","content":"C","evil":true}"#;
+        let r_unknown = handle_capture_post(&ok_ctx, Some("application/json"), unknown_field_body, false, &shared, &auth, &broker, |_| Ok(()), Duration::from_millis(50));
+        assert_eq!(r_unknown.status_code, 400);
+
+        // 7. Valid create + synchronous persistence ACK -> 201 Created
+        let b_clone = Arc::clone(&broker);
+        let r_created = handle_capture_post(
+            &ok_ctx,
+            Some("application/json"),
+            valid_body,
+            false,
+            &shared,
+            &auth,
+            &broker,
+            move |ev| {
+                b_clone.complete_ack(CaptureAck {
+                    correlation_id: ev.correlation_id,
+                    ok: true,
+                    prompt_id: Some("prompt_123".to_string()),
+                    error_code: None,
+                    error: None,
+                })
+            },
+            Duration::from_millis(200),
+        );
+        assert_eq!(r_created.status_code, 201);
+        assert!(r_created.body.contains("\"promptId\":\"prompt_123\""));
+        assert!(r_created.body.contains("\"duplicate\":false"));
+
+        // 8. Duplicate idempotent replay -> 200 OK with duplicate: true
+        let r_dup = handle_capture_post(&ok_ctx, Some("application/json"), valid_body, false, &shared, &auth, &broker, |_| Ok(()), Duration::from_millis(50));
+        assert_eq!(r_dup.status_code, 200);
+        assert!(r_dup.body.contains("\"duplicate\":true"));
+
+        // 9. Same clientRequestId with different payload -> 409 IDEMPOTENCY_KEY_MISMATCH
+        let mismatch_body = r#"{"clientRequestId":"req-001","title":"Different","content":"Different"}"#;
+        let r_mis = handle_capture_post(&ok_ctx, Some("application/json"), mismatch_body, false, &shared, &auth, &broker, |_| Ok(()), Duration::from_millis(50));
+        assert_eq!(r_mis.status_code, 409);
+
+        // 10. Desktop persistence rejection -> 400
+        let rej_body = r#"{"clientRequestId":"req-rej","title":"Bad Cat","content":"Text","categoryId":"nonexistent"}"#;
+        let b_rej = Arc::clone(&broker);
+        let r_rej = handle_capture_post(
+            &ok_ctx,
+            Some("application/json"),
+            rej_body,
+            false,
+            &shared,
+            &auth,
+            &broker,
+            move |ev| {
+                b_rej.complete_ack(CaptureAck {
+                    correlation_id: ev.correlation_id,
+                    ok: false,
+                    prompt_id: None,
+                    error_code: Some("INVALID_PAYLOAD".to_string()),
+                    error: Some("Invalid category".to_string()),
+                })
+            },
+            Duration::from_millis(200),
+        );
+        assert_eq!(r_rej.status_code, 400);
+
+        // 11. ACK timeout -> 504 GATEWAY_TIMEOUT
+        let timeout_body = r#"{"clientRequestId":"req-to","title":"Timeout","content":"Text"}"#;
+        let r_to = handle_capture_post(&ok_ctx, Some("application/json"), timeout_body, false, &shared, &auth, &broker, |_| Ok(()), Duration::from_millis(20));
+        assert_eq!(r_to.status_code, 504);
+    }
 }
