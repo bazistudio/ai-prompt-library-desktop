@@ -23,6 +23,7 @@ function saveStoredSubcategories(subcats: SubcategoryItem[]) {
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(subcats));
+    window.dispatchEvent(new CustomEvent("prompty:library-changed"));
   } catch (e) {
     console.error("Error saving subcategories to storage:", e);
   }

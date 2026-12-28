@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Prompty — Browser Companion</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="header">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <div>
+          <h1 class="brand-title">Prompty</h1>
+          <p class="brand-subtitle">AI Prompt &amp; Knowledge Companion</p>
+        </div>
+      </div>
+      <div class="header-controls">
+        <span id="status-badge" class="badge badge-muted">Checking...</span>
+        <button id="header-overlay-btn" type="button" class="refresh-header-btn hidden" title="Open Floating Glass Overlay on this page" aria-label="Open Floating Overlay">✦ Float</button>
+        <button id="header-refresh-btn" type="button" class="refresh-header-btn hidden" title="Refresh library from Prompty Desktop" aria-label="Refresh from Desktop">↻ Refresh</button>
+        <button id="header-settings-btn" type="button" class="icon-btn hidden" title="Connection &amp; Cache" aria-label="Connection and Cache">⚙</button>
+      </div>
+    </header>
+
+    <main class="main">
+      <div id="feedback" class="feedback hidden" role="status"></div>
+      <div id="offline-banner" class="banner banner-warn hidden">
+        Offline — showing cached prompts (<span id="offline-synced-at">—</span>).
+      </div>
+
+      <!-- Unpaired View -->
+      <section id="unpaired-view" class="card hidden">
+        <h2 class="section-title">Pair with Prompty Desktop</h2>
+        <p class="hint">
+          1. Start the Local Bridge in Prompty Desktop &rarr; Settings &rarr; Browser Extension.<br />
+          2. Authorize this extension's origin in Desktop Settings.<br />
+          3. Paste your one-time pairing token below.
+        </p>
+        <div class="meta-row">
+          <span class="meta-label">Desktop Bridge:</span>
+          <span id="unpaired-desktop-state" class="meta-value">Checking...</span>
+        </div>
+        <form id="pair-form" class="pair-form" autocomplete="off">
+          <label for="token-input" class="sr-only">Pairing Token</label>
+          <input
+            id="token-input"
+            type="password"
+            placeholder="Paste 64-character pairing token"
+            spellcheck="false"
+            autocomplete="off"
+            required
+          />
+          <button id="pair-btn" type="submit" class="btn btn-primary">Pair Extension</button>
+        </form>
+      </section>
+
+      <!-- Connection / Settings Drawer (when paired) -->
+      <section id="settings-view" class="card hidden">
+        <div class="row-between">
+          <h2 class="section-title">Desktop Connection</h2>
+          <button id="settings-back-btn" type="button" class="link-btn">&larr; Prompts</button>
+        </div>
+        <dl class="status-grid">
+          <div class="meta-row">
+            <dt class="meta-label">Desktop App</dt>
+            <dd id="paired-desktop-state" class="meta-value">—</dd>
+          </div>
+          <div class="meta-row">
+            <dt class="meta-label">Local Cache</dt>
+            <dd id="paired-cache-state" class="meta-value">—</dd>
+          </div>
+          <div class="meta-row">
+            <dt class="meta-label">Last Synced</dt>
+            <dd id="paired-synced-at" class="meta-value">—</dd>
+          </div>
+        </dl>
+        <div class="actions">
+          <button id="refresh-btn" type="button" class="btn btn-primary">Refresh</button>
+          <button id="clear-cache-btn" type="button" class="btn btn-secondary">Clear Cache</button>
+          <button id="disconnect-btn" type="button" class="btn btn-danger">Disconnect</button>
+        </div>
+      </section>
+
+      <!-- Blocked / Locked / Error State View (when paired but cannot browse) -->
+      <section id="blocked-view" class="card hidden">
+        <h2 id="blocked-title" class="section-title">Desktop Unavailable</h2>
+        <p id="blocked-message" class="hint">—</p>
+        <div class="actions">
+          <button id="blocked-retry-btn" type="button" class="btn btn-primary">Retry</button>
+          <button id="blocked-disconnect-btn" type="button" class="btn btn-danger">Disconnect</button>
+        </div>
+      </section>
+
+      <!-- Prompt Browser View -->
+      <section id="browser-view" class="browser hidden">
+        <div class="search-row">
+          <label for="search-input" class="sr-only">Search prompts</label>
+          <input
+            id="search-input"
+            type="text"
+            placeholder="Search prompts by title, content, tags..."
+            autocomplete="off"
+          />
+          <button id="search-clear-btn" type="button" class="clear-btn hidden" aria-label="Clear search">&times;</button>
+        </div>
+
+        <div class="filter-row">
+          <select id="category-filter" aria-label="Filter by category">
+            <option value="">All Categories</option>
+          </select>
+          <select id="subcategory-filter" aria-label="Filter by subcategory">
+            <option value="">All Subcategories</option>
+          </select>
+        </div>
+
+        <div class="filter-row">
+          <select id="project-filter" aria-label="Filter by project">
+            <option value="">All Projects</option>
+          </select>
+          <button id="favorite-filter-btn" type="button" class="chip-btn" aria-pressed="false" title="Show favorites only">
+            ★ Favs
+          </button>
+        </div>
+
+        <div id="loading-state" class="empty-state hidden">Loading prompts...</div>
+        <div id="empty-library-state" class="empty-state hidden">
+          No prompts saved in Prompty Desktop yet. Create a prompt in the desktop app and click Refresh.
+        </div>
+        <div id="no-results-state" class="empty-state hidden">
+          <span>No prompts match your current search or filters.</span>
+          <button id="reset-filters-btn" type="button" class="link-btn">Reset filters</button>
+        </div>
+
+        <ul id="prompt-list" class="prompt-list"></ul>
+
+        <button id="load-more-btn" type="button" class="btn btn-secondary hidden">Load More Prompts</button>
+      </section>
+
+      <!-- Prompt Detail View -->
+      <section id="detail-view" class="card hidden">
+        <div class="row-between">
+          <button id="detail-back-btn" type="button" class="link-btn">&larr; Back</button>
+          <button id="detail-copy-btn" type="button" class="btn btn-primary btn-sm">Copy Prompt</button>
+        </div>
+        <h2 id="detail-title" class="detail-title"></h2>
+        <div id="detail-meta" class="detail-meta"></div>
+        <pre id="detail-content" class="detail-content"></pre>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span id="footer-sync-info">Prompty by Bazi Studio</span>
+      <span>v0.1.0</span>
+    </footer>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

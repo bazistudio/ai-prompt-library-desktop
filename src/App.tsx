@@ -1,9 +1,10 @@
-import React, { Suspense, lazy } from "react";
+import React, { Suspense, lazy, useEffect } from "react";
 import { Routes, Route, Navigate, Outlet } from "react-router-dom";
 import { AppShell } from "@/components/layout/AppShell";
 import AdminLayout from "@/app/(admin)/layout";
 import { useAutoUpdater } from "@/hooks/useAutoUpdater";
 import { UpdateNotificationModal } from "@/components/updater/UpdateNotificationModal";
+import { initExtensionBridgeSync } from "@/services/extension/extensionBridgeService";
 
 // Dashboard Views (Loaded directly for instant offline startup)
 import DashboardPage from "@/app/(dashboard)/dashboard/page";
@@ -50,6 +51,10 @@ function AdminLayoutWrapper() {
 
 export function App() {
   const updater = useAutoUpdater();
+
+  useEffect(() => {
+    return initExtensionBridgeSync();
+  }, []);
 
   return (
     <>

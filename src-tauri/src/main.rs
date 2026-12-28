@@ -1,10 +1,19 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod extension_bridge;
+
+use extension_bridge::{
+    ack_extension_capture, get_extension_bridge_status, get_extension_pairing_status,
+    initialize_extension_pairing, lock_extension_bridge, register_extension_origin,
+    remove_extension_origin, revoke_extension_pairing_token, rotate_extension_pairing_token,
+    set_extension_allowed_origins, start_extension_bridge, stop_extension_bridge,
+    sync_extension_snapshot, unlock_extension_bridge, ExtensionBridgeManager,
+};
 use std::fs;
 use std::path::Path;
 use tauri::menu::{MenuBuilder, MenuItem, SubmenuBuilder};
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 #[tauri::command]
 fn save_prompt_markdown(
@@ -118,9 +127,28 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             save_prompt_markdown,
             open_in_file_manager,
-            ensure_storage_categories
+            ensure_storage_categories,
+            get_extension_bridge_status,
+            start_extension_bridge,
+            stop_extension_bridge,
+            get_extension_pairing_status,
+            initialize_extension_pairing,
+            rotate_extension_pairing_token,
+            revoke_extension_pairing_token,
+            set_extension_allowed_origins,
+            register_extension_origin,
+            remove_extension_origin,
+            sync_extension_snapshot,
+            lock_extension_bridge,
+            unlock_extension_bridge,
+            ack_extension_capture
         ])
         .setup(|app| {
+            let config_dir = app.path().app_config_dir().ok();
+            app.manage(ExtensionBridgeManager::with_app_handle(
+                config_dir,
+                Some(app.handle().clone()),
+            ));
             let handle = app.handle();
 
             // 1. File Menu
@@ -207,6 +235,13 @@ fn main() {
             let event_id = event.id().as_ref();
             let _ = app.emit("menu-action", event_id);
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(bridge) = app_handle.try_state::<ExtensionBridgeManager>() {
+                    let _ = bridge.stop();
+                }
+            }
+        });
 }

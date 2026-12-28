@@ -95,6 +95,7 @@ function saveStoredPrompts(prompts: PromptItem[]) {
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(prompts));
+    window.dispatchEvent(new CustomEvent("prompty:library-changed"));
   } catch (e) {
     console.error("Error saving prompts to localStorage:", e);
   }

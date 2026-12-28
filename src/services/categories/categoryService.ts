@@ -21,7 +21,7 @@ const DEFAULT_CATEGORIES: CategoryItem[] = [
 
 const STORAGE_KEY = "ai_prompt_library_categories_v1";
 
-function getStoredCategories(): CategoryItem[] {
+export function getStoredCategories(): CategoryItem[] {
   if (typeof window === "undefined") return DEFAULT_CATEGORIES;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -41,6 +41,7 @@ function saveStoredCategories(cats: CategoryItem[]) {
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(cats));
+    window.dispatchEvent(new CustomEvent("prompty:library-changed"));
   } catch (e) {
     console.error("Error saving categories to storage:", e);
   }
