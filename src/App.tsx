@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect } from "react";
 import { Routes, Route, Navigate, Outlet } from "react-router-dom";
 import { AppShell } from "@/components/layout/AppShell";
 import AdminLayout from "@/app/(admin)/layout";
+import { UpdaterProvider } from "@/contexts/UpdaterContext";
 import { useAutoUpdater } from "@/hooks/useAutoUpdater";
 import { UpdateNotificationModal } from "@/components/updater/UpdateNotificationModal";
 import { initExtensionBridgeSync } from "@/services/extension/extensionBridgeService";
@@ -49,7 +50,7 @@ function AdminLayoutWrapper() {
   );
 }
 
-export function App() {
+function AppContent() {
   const updater = useAutoUpdater();
 
   useEffect(() => {
@@ -106,6 +107,14 @@ export function App() {
       </Suspense>
       <UpdateNotificationModal updater={updater} />
     </>
+  );
+}
+
+export function App() {
+  return (
+    <UpdaterProvider>
+      <AppContent />
+    </UpdaterProvider>
   );
 }
 
