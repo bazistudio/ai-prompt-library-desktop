@@ -184,8 +184,21 @@ export function UpdaterProvider({ children }: UpdaterProviderProps) {
         setDownloadProgress(100);
         setError(null);
         setIsModalOpen(true);
-        if (isManual) {
-          setManualMessage(`Update v${nextVersion} downloaded successfully. Ready to install!`);
+        setManualMessage(`Update v${nextVersion} downloaded. Installing and restarting...`);
+
+        // Automatically install and relaunch once download & signature verification succeed
+        try {
+          setStatus("installing");
+          await updaterService.installAndRelaunch();
+        } catch (installErr) {
+          if (!isMountedRef.current || requestSeqRef.current !== requestId) {
+            return;
+          }
+          const installMsg =
+            installErr instanceof Error ? installErr.message : "Failed to install update";
+          setStatus("error");
+          setError(installMsg);
+          setManualMessage(`Auto-install failed: ${installMsg}`);
         }
       } else {
         setStatus("download-failed");

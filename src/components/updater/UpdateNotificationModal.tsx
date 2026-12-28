@@ -31,7 +31,7 @@ export const UpdateNotificationModal: React.FC<UpdateNotificationModalProps> = (
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-center gap-3">
           <div className="h-10 w-10 rounded-xl bg-primary/15 border border-primary/30 flex items-center justify-center text-primary flex-shrink-0">
-            {isChecking || isDownloading ? (
+            {isChecking || isDownloading || isInstalling ? (
               <RefreshCw className="h-5 w-5 animate-spin" />
             ) : isError ? (
               <AlertCircle className="h-5 w-5 text-amber-500" />
@@ -47,6 +47,8 @@ export const UpdateNotificationModal: React.FC<UpdateNotificationModalProps> = (
                 ? "Checking for Updates..."
                 : isDownloading
                 ? `Downloading Update (${updater.downloadProgress}%)...`
+                : isInstalling
+                ? "Installing Update & Restarting..."
                 : isError
                 ? updater.status === "download-failed"
                   ? "Update Download Failed"
