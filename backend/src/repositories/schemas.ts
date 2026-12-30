@@ -1,21 +1,75 @@
 import { z } from "zod";
 
 /**
- * Firestore Native Mode Document Schemas (Stage 1)
+ * Firestore Native Mode Document Schemas (Stage 1 + Stage 2C-1 Customer Refinements)
  *
- * Active Stage 1 collections (interfaces & validation contracts only — no live GCP writes):
+ * Active contracts (no live GCP writes):
  *   - adminUsers
  *   - customers
  *   - licenses
  *   - activations
  *   - auditEvents
  *
- * Documented future collections (NOT implemented in Stage 1):
- *   - downloads      (Stage 4: installer download request tracking)
- *   - appEvents      (Stage 4: privacy-safe first-launch, version, and updater telemetry)
- *   - subscriptions  (Stage 5: gateway-agnostic subscription records)
- *   - orders         (Stage 5: gateway-agnostic order references)
+ * Documented future collections (NOT implemented):
+ *   - downloads      (Stage 4)
+ *   - appEvents      (Stage 4)
+ *   - subscriptions  (Stage 5)
+ *   - orders         (Stage 5)
  */
+
+const CUSTOMER_ID_RE = /^cus_[A-Za-z0-9_-]{6,64}$/;
+const COUNTRY_CODE_RE = /^[A-Z]{2}$/;
+const UTC_ISO_DATETIME_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
+
+/**
+ * Single canonical email normalization function shared across schema, repository, and service layers.
+ * Trims surrounding whitespace and lowercases deterministically.
+ */
+export function normalizeEmail(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+export const utcIsoTimestampSchema = z
+  .string()
+  .regex(UTC_ISO_DATETIME_RE, "Timestamp must be a valid UTC ISO-8601 string ending in 'Z'.")
+  .refine((val) => !Number.isNaN(Date.parse(val)), "Timestamp is not a valid calendar date.");
+
+export const customerStatusSchema = z.enum(["active", "suspended"]);
+export const customerProvenanceSchema = z.enum([
+  "manual_admin",
+  "commercial_order",
+  "self_registration",
+]);
+
+export const customerIdSchema = z
+  .string()
+  .regex(CUSTOMER_ID_RE, "customer_id must match pattern cus_<6-64 url-safe chars>.");
+
+export const customerEmailSchema = z
+  .string()
+  .trim()
+  .email("A valid email address is required.")
+  .max(254, "Email address exceeds maximum length.");
+
+export const customerNameSchema = z
+  .string()
+  .trim()
+  .min(1, "Customer name cannot be empty.")
+  .max(160, "Customer name exceeds 160 characters.");
+
+export const customerOrganizationSchema = z
+  .string()
+  .trim()
+  .max(160, "Organization name exceeds 160 characters.")
+  .transform((v) => (v.length === 0 ? undefined : v))
+  .optional();
+
+export const customerCountryCodeSchema = z
+  .string()
+  .trim()
+  .regex(COUNTRY_CODE_RE, "country_code must be a 2-letter uppercase ISO code.")
+  .optional();
 
 export const adminUserSchema = z.object({
   admin_id: z.string().min(1),
@@ -29,14 +83,35 @@ export const adminUserSchema = z.object({
   last_login_at: z.string().datetime().nullable().optional(),
 });
 
-export const customerSchema = z.object({
-  customer_id: z.string().min(1),
-  email: z.string().email(),
-  name: z.string().min(1).max(160),
-  status: z.enum(["active", "suspended"]),
-  country_code: z.string().length(2).optional(),
-  created_at: z.string().datetime(),
-  updated_at: z.string().datetime(),
+export const customerSchema = z
+  .object({
+    customer_id: customerIdSchema,
+    email: customerEmailSchema,
+    email_normalized: customerEmailSchema,
+    name: customerNameSchema,
+    organization_name: z.string().trim().min(1).max(160).optional(),
+    country_code: customerCountryCodeSchema,
+    status: customerStatusSchema,
+    provenance: customerProvenanceSchema,
+    created_at: utcIsoTimestampSchema,
+    updated_at: utcIsoTimestampSchema,
+  })
+  .superRefine((doc, ctx) => {
+    if (doc.email_normalized !== normalizeEmail(doc.email)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["email_normalized"],
+        message: "email_normalized must equal normalizeEmail(email).",
+      });
+    }
+  });
+
+export const customerListQuerySchema = z.object({
+  limit: z.number().int().min(1).max(100).default(25),
+  q: z.string().trim().max(100).optional(),
+  status: customerStatusSchema.optional(),
+  cursor: z.string().min(1).max(512).optional(),
+  includeTotal: z.boolean().default(false),
 });
 
 export const licenseRecordSchema = z.object({
@@ -81,6 +156,9 @@ export const auditEventSchema = z.object({
 
 export type AdminUserDocument = z.infer<typeof adminUserSchema>;
 export type CustomerDocument = z.infer<typeof customerSchema>;
+export type CustomerStatus = z.infer<typeof customerStatusSchema>;
+export type CustomerProvenance = z.infer<typeof customerProvenanceSchema>;
+export type CustomerListQuery = z.infer<typeof customerListQuerySchema>;
 export type LicenseDocument = z.infer<typeof licenseRecordSchema>;
 export type ActivationDocument = z.infer<typeof activationRecordSchema>;
 export type AuditEventDocument = z.infer<typeof auditEventSchema>;
