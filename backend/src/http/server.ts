@@ -8,6 +8,7 @@ import {
   CustomerDomainError,
   type AdminUserRepository,
 } from "../repositories/interfaces.ts";
+import type { CustomerListQuery, CustomerStatus } from "../repositories/schemas.ts";
 import { AuditPersistenceError, AuditService } from "../audit/auditLogger.ts";
 import type { CustomerService } from "../services/customerService.ts";
 import type { OverviewService } from "../services/overviewService.ts";
@@ -142,6 +143,109 @@ export class InMemoryRateLimiter {
     existing.count += 1;
     return true;
   }
+}
+
+const ALLOWED_CUSTOMER_LIST_QUERY_KEYS = new Set([
+  "limit",
+  "q",
+  "status",
+  "cursor",
+  "includeTotal",
+]);
+
+const DECIMAL_INTEGER_RE = /^\d+$/;
+const CUSTOMER_DETAIL_PREFIX = "/v1/admin/customers/";
+
+/**
+ * Strictly parses URL query parameters for `GET /v1/admin/customers`.
+ * Rejects unknown keys, duplicate keys, non-decimal/out-of-range `limit`,
+ * and non-boolean `includeTotal` with `400 VALIDATION_ERROR`.
+ */
+function parseCustomerListQuery(searchParams: URLSearchParams): Partial<CustomerListQuery> {
+  const seen = new Set<string>();
+  for (const [key] of searchParams) {
+    if (!ALLOWED_CUSTOMER_LIST_QUERY_KEYS.has(key)) {
+      throw new CustomerDomainError(
+        "VALIDATION_ERROR",
+        "Unknown query parameter is not allowed.",
+        400
+      );
+    }
+    if (seen.has(key)) {
+      throw new CustomerDomainError(
+        "VALIDATION_ERROR",
+        "Duplicate query parameter is not allowed.",
+        400
+      );
+    }
+    seen.add(key);
+  }
+
+  const query: Partial<CustomerListQuery> = {};
+
+  if (searchParams.has("limit")) {
+    const rawLimit = searchParams.get("limit") ?? "";
+    if (!DECIMAL_INTEGER_RE.test(rawLimit)) {
+      throw new CustomerDomainError(
+        "VALIDATION_ERROR",
+        "limit must be an integer between 1 and 100.",
+        400
+      );
+    }
+    const parsedLimit = Number(rawLimit);
+    if (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 100) {
+      throw new CustomerDomainError(
+        "VALIDATION_ERROR",
+        "limit must be an integer between 1 and 100.",
+        400
+      );
+    }
+    query.limit = parsedLimit;
+  }
+
+  if (searchParams.has("includeTotal")) {
+    const rawIncludeTotal = searchParams.get("includeTotal");
+    if (rawIncludeTotal === "true") {
+      query.includeTotal = true;
+    } else if (rawIncludeTotal === "false") {
+      query.includeTotal = false;
+    } else {
+      throw new CustomerDomainError(
+        "VALIDATION_ERROR",
+        "includeTotal must be 'true' or 'false'.",
+        400
+      );
+    }
+  }
+
+  if (searchParams.has("status")) {
+    query.status = (searchParams.get("status") ?? "") as CustomerStatus;
+  }
+
+  if (searchParams.has("q")) {
+    query.q = searchParams.get("q") ?? "";
+  }
+
+  if (searchParams.has("cursor")) {
+    query.cursor = searchParams.get("cursor") ?? "";
+  }
+
+  return query;
+}
+
+/**
+ * Matches exactly one non-empty path segment after `/v1/admin/customers/`.
+ * Returns `null` for empty trailing slashes or nested paths.
+ */
+function extractCustomerIdSegment(pathname: string): string | null {
+  if (!pathname.startsWith(CUSTOMER_DETAIL_PREFIX)) {
+    return null;
+  }
+  const remainder = pathname.slice(CUSTOMER_DETAIL_PREFIX.length);
+  if (remainder.length === 0 || remainder.includes("/")) {
+    return null;
+  }
+  return remainder;
 }
 
 function sendJson(
@@ -371,6 +475,121 @@ export function createBackendServer(deps: BackendDependencies): http.Server {
           { ok: true, data: { verified: true, auditEventId: auditEvent.event_id } },
           requestId
         );
+        return;
+      }
+
+      // Stage 2C-2B: Protected read-only admin overview endpoint
+      if (req.method === "GET" && pathname === "/v1/admin/overview") {
+        const principal = await requireAdmin(
+          req,
+          res,
+          requestId,
+          "admin.overview.read",
+          "overview",
+          "summary",
+          "dashboard:read"
+        );
+        if (!principal) return;
+        if (!deps.overviewService) {
+          sendJson(
+            res,
+            503,
+            {
+              ok: false,
+              error: {
+                code: "SERVICE_UNAVAILABLE",
+                message: "Overview service is not configured.",
+              },
+            },
+            requestId
+          );
+          return;
+        }
+        const overview = await deps.overviewService.getOverview();
+        sendJson(res, 200, { ok: true, data: { overview } }, requestId);
+        return;
+      }
+
+      // Stage 2C-2B: Protected read-only customer list endpoint
+      if (req.method === "GET" && pathname === "/v1/admin/customers") {
+        const principal = await requireAdmin(
+          req,
+          res,
+          requestId,
+          "admin.customer.list",
+          "customer",
+          "list",
+          "customers:read"
+        );
+        if (!principal) return;
+        if (!deps.customerService) {
+          sendJson(
+            res,
+            503,
+            {
+              ok: false,
+              error: {
+                code: "SERVICE_UNAVAILABLE",
+                message: "Customer service is not configured.",
+              },
+            },
+            requestId
+          );
+          return;
+        }
+        const query = parseCustomerListQuery(url.searchParams);
+        const result = await deps.customerService.listCustomers(
+          { principal, requestId },
+          query
+        );
+        sendJson(res, 200, { ok: true, data: result }, requestId);
+        return;
+      }
+
+      // Stage 2C-2B: Protected read-only customer detail endpoint
+      const rawCustomerIdSegment =
+        req.method === "GET" ? extractCustomerIdSegment(pathname) : null;
+      if (rawCustomerIdSegment !== null) {
+        const principal = await requireAdmin(
+          req,
+          res,
+          requestId,
+          "admin.customer.read",
+          "customer",
+          "detail",
+          "customers:read"
+        );
+        if (!principal) return;
+        if (!deps.customerService) {
+          sendJson(
+            res,
+            503,
+            {
+              ok: false,
+              error: {
+                code: "SERVICE_UNAVAILABLE",
+                message: "Customer service is not configured.",
+              },
+            },
+            requestId
+          );
+          return;
+        }
+        let customerId: string;
+        try {
+          customerId = decodeURIComponent(rawCustomerIdSegment);
+        } catch {
+          throw new CustomerDomainError(
+            "VALIDATION_ERROR",
+            "Malformed customer_id path encoding.",
+            400
+          );
+        }
+        const customer = await deps.customerService.getCustomerById(
+          { principal, requestId },
+          customerId
+        );
+        sendJson(res, 200, { ok: true, data: { customer } }, requestId);
         return;
       }
 

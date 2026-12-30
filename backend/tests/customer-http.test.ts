@@ -778,17 +778,14 @@ test("G4: existing Stage 1 routes continue operating identically with wired cust
 });
 
 // ============================================================================
-// G5. Route absence verification (Stage 2C-2B/2C routes must not exist yet)
+// G5. Route absence verification (Stage 2C-2C write routes must not exist yet)
 // ============================================================================
 
-test("G5: Stage 2C-2B and 2C-2C customer/overview routes are not implemented in Stage 2C-2A", async () => {
+test("G5: Stage 2C-2C customer write routes are not implemented in Stage 2C-2B", async () => {
   const { server } = createWiredBackendServer();
   const { baseUrl } = await startServer(server);
   try {
     const prohibitedRoutes: Array<{ method: string; path: string }> = [
-      { method: "GET", path: "/v1/admin/overview" },
-      { method: "GET", path: "/v1/admin/customers" },
-      { method: "GET", path: "/v1/admin/customers/cus_test123" },
       { method: "POST", path: "/v1/admin/customers" },
       { method: "PATCH", path: "/v1/admin/customers/cus_test123" },
     ];
@@ -798,13 +795,9 @@ test("G5: Stage 2C-2B and 2C-2C customer/overview routes are not implemented in 
         method: route.method,
         headers: {
           Authorization: "Bearer tok-super",
-          ...(route.method === "POST" || route.method === "PATCH"
-            ? { "Content-Type": "application/json" }
-            : {}),
+          "Content-Type": "application/json",
         },
-        ...(route.method === "POST" || route.method === "PATCH"
-          ? { body: JSON.stringify({}) }
-          : {}),
+        body: JSON.stringify({}),
       });
       assert.equal(res.status, 404, `Expected 404 for ${route.method} ${route.path}`);
       const json = (await res.json()) as { ok: boolean; error: { code: string } };
@@ -954,5 +947,443 @@ test("2C-2A-2C: HTTP integration accepts quoted semicolon Content-Type and rejec
   } finally {
     await closeServer(parserServer);
     await closeServer(backendServer);
+  }
+});
+
+// ============================================================================
+// Stage 2C-2B: Read-Only Overview & Customer HTTP Route Tests
+// ============================================================================
+
+async function seedCustomers(repo: InMemoryCustomerRepository, count: number): Promise<void> {
+  const baseMs = Date.now() - 2 * 24 * 60 * 60 * 1000;
+  for (let i = 0; i < count; i += 1) {
+    const id = `cus_seed_${String(i).padStart(4, "0")}`;
+    const ts = new Date(baseMs + i * 1000).toISOString();
+    await repo.create({
+      customer_id: id,
+      email: `user${i}@example.test`,
+      email_normalized: `user${i}@example.test`,
+      name: i === 0 ? "Alice Founder" : `Customer ${i}`,
+      organization_name: i % 2 === 0 ? `Org ${i}` : undefined,
+      country_code: i % 2 === 0 ? "US" : "GB",
+      status: i % 3 === 0 ? "suspended" : "active",
+      provenance: "manual_admin",
+      created_at: ts,
+      updated_at: ts,
+    });
+  }
+}
+
+test("2C-2B-A: GET /v1/admin/overview returns 200 with data.overview, real customer counts, and honest unavailable domains", async () => {
+  const { server, customerRepository, overviewService } = createWiredBackendServer();
+  await seedCustomers(customerRepository, 4); // i=0,3 suspended (2); i=1,2 active (2)
+
+  let overviewCalls = 0;
+  const origGetOverview = overviewService.getOverview.bind(overviewService);
+  overviewService.getOverview = async () => {
+    overviewCalls += 1;
+    return origGetOverview();
+  };
+
+  const { baseUrl } = await startServer(server);
+  try {
+    // 1. Unauthenticated / unauthorized requests fail BEFORE invoking overviewService
+    const unauth = await fetch(`${baseUrl}/v1/admin/overview`);
+    assert.equal(unauth.status, 401);
+    const unknownAdmin = await fetch(`${baseUrl}/v1/admin/overview`, {
+      headers: { Authorization: "Bearer tok-unknown" },
+    });
+    assert.equal(unknownAdmin.status, 403);
+    const disabledAdmin = await fetch(`${baseUrl}/v1/admin/overview`, {
+      headers: { Authorization: "Bearer tok-disabled" },
+    });
+    assert.equal(disabledAdmin.status, 403);
+    const unverifiedAdmin = await fetch(`${baseUrl}/v1/admin/overview`, {
+      headers: { Authorization: "Bearer tok-unverified" },
+    });
+    assert.equal(unverifiedAdmin.status, 401);
+    assert.equal(overviewCalls, 0);
+
+    // 2. super_admin and viewer both receive 200 with { ok: true, data: { overview }, requestId }
+    for (const token of ["tok-super", "tok-viewer"]) {
+      const res = await fetch(`${baseUrl}/v1/admin/overview`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "X-Request-Id": `req-ov-${token}`,
+        },
+      });
+      assert.equal(res.status, 200);
+      const json = (await res.json()) as {
+        ok: boolean;
+        requestId: string;
+        data: {
+          overview: {
+            generatedAt: string;
+            customers: {
+              available: boolean;
+              total: number;
+              active: number;
+              suspended: number;
+              newLast7Days: number;
+              newLast30Days: number;
+            };
+            licenses: { available: boolean; reason: string };
+            activations: { available: boolean; reason: string };
+            telemetry: { available: boolean; reason: string };
+          };
+        };
+      };
+      assert.equal(json.ok, true);
+      assert.equal(json.requestId, `req-ov-${token}`);
+      assert.ok(json.data.overview);
+      assert.equal(json.data.overview.customers.available, true);
+      assert.equal(json.data.overview.customers.total, 4);
+      assert.equal(json.data.overview.customers.active, 2);
+      assert.equal(json.data.overview.customers.suspended, 2);
+      assert.equal(json.data.overview.customers.newLast7Days, 4);
+      assert.equal(json.data.overview.customers.newLast30Days, 4);
+      assert.deepEqual(json.data.overview.licenses, { available: false, reason: "not_implemented" });
+      assert.deepEqual(json.data.overview.activations, {
+        available: false,
+        reason: "not_implemented",
+      });
+      assert.deepEqual(json.data.overview.telemetry, {
+        available: false,
+        reason: "not_implemented",
+      });
+    }
+    assert.equal(overviewCalls, 2);
+
+    // 3. Service exception returns safe 500 without leaking internal error details
+    overviewService.getOverview = async () => {
+      throw new Error("INTERNAL_OVERVIEW_DB_SECRET_42");
+    };
+    const errRes = await fetch(`${baseUrl}/v1/admin/overview`, {
+      headers: { Authorization: "Bearer tok-super" },
+    });
+    assert.equal(errRes.status, 500);
+    const errText = await errRes.text();
+    assert.equal(errText.includes("INTERNAL_OVERVIEW_DB_SECRET_42"), false);
+    assert.equal(errText.includes("at "), false);
+    const errJson = JSON.parse(errText) as { ok: boolean; error: { code: string }; requestId: string };
+    assert.equal(errJson.ok, false);
+    assert.equal(errJson.error.code, "INTERNAL_ERROR");
+    assert.ok(errJson.requestId);
+  } finally {
+    await closeServer(server);
+  }
+});
+
+test("2C-2B-A2: missing optional overviewService and customerService return safe 503 SERVICE_UNAVAILABLE", async () => {
+  const { adminRepository, identityVerifier } = createAuthFixture();
+  const server = createBackendServer({
+    config: loadConfig({ NODE_ENV: "test", AUTH_MODE: "test" }),
+    logger: new StructuredLogger(() => {}),
+    identityVerifier,
+    adminRepository,
+    auditService: new AuditService(new InMemoryAuditEventRepository()),
+  });
+
+  const { baseUrl } = await startServer(server);
+  try {
+    for (const path of [
+      "/v1/admin/overview",
+      "/v1/admin/customers",
+      "/v1/admin/customers/cus_valid123",
+    ]) {
+      const res = await fetch(`${baseUrl}${path}`, {
+        headers: { Authorization: "Bearer tok-super" },
+      });
+      assert.equal(res.status, 503, `Expected 503 for ${path}`);
+      const json = (await res.json()) as {
+        ok: boolean;
+        error: { code: string };
+        requestId: string;
+      };
+      assert.equal(json.ok, false);
+      assert.equal(json.error.code, "SERVICE_UNAVAILABLE");
+      assert.ok(json.requestId);
+    }
+  } finally {
+    await closeServer(server);
+  }
+});
+
+test("2C-2B-B: GET /v1/admin/customers enforces auth, strict query parsing, pagination, filtering, and error safety", async () => {
+  const { server, customerRepository, customerService } = createWiredBackendServer();
+  await seedCustomers(customerRepository, 30);
+
+  let listCalls = 0;
+  const origList = customerService.listCustomers.bind(customerService);
+  customerService.listCustomers = async (...args) => {
+    listCalls += 1;
+    return origList(...args);
+  };
+
+  const { baseUrl } = await startServer(server);
+  try {
+    // 1. Auth failures happen BEFORE query validation or service call
+    const unauth = await fetch(`${baseUrl}/v1/admin/customers?limit=bad&unknown=1`);
+    assert.equal(unauth.status, 401);
+    const disabled = await fetch(`${baseUrl}/v1/admin/customers`, {
+      headers: { Authorization: "Bearer tok-disabled" },
+    });
+    assert.equal(disabled.status, 403);
+    assert.equal(listCalls, 0);
+
+    // 2. Default pagination (limit 25, total omitted)
+    const defRes = await fetch(`${baseUrl}/v1/admin/customers`, {
+      headers: { Authorization: "Bearer tok-viewer" },
+    });
+    assert.equal(defRes.status, 200);
+    const defJson = (await defRes.json()) as {
+      ok: boolean;
+      data: { items: Array<{ customer_id: string }>; nextCursor: string | null; total?: number };
+      requestId: string;
+    };
+    assert.equal(defJson.ok, true);
+    assert.equal(defJson.data.items.length, 25);
+    assert.ok(defJson.data.nextCursor);
+    assert.equal("total" in defJson.data, false);
+    assert.ok(defJson.requestId);
+
+    // 3. Explicit limit=1, limit=100, includeTotal=true / includeTotal=false
+    const limit1Res = await fetch(`${baseUrl}/v1/admin/customers?limit=1&includeTotal=true`, {
+      headers: { Authorization: "Bearer tok-super" },
+    });
+    assert.equal(limit1Res.status, 200);
+    const limit1Json = (await limit1Res.json()) as {
+      data: { items: Array<{ customer_id: string }>; nextCursor: string | null; total?: number };
+    };
+    assert.equal(limit1Json.data.items.length, 1);
+    assert.equal(limit1Json.data.total, 30);
+    assert.ok(limit1Json.data.nextCursor);
+
+    // Cursor pagination fetches next deterministic page
+    const page2Res = await fetch(
+      `${baseUrl}/v1/admin/customers?limit=1&cursor=${encodeURIComponent(limit1Json.data.nextCursor!)}`,
+      { headers: { Authorization: "Bearer tok-super" } }
+    );
+    assert.equal(page2Res.status, 200);
+    const page2Json = (await page2Res.json()) as {
+      data: { items: Array<{ customer_id: string }> };
+    };
+    assert.equal(page2Json.data.items.length, 1);
+    assert.notEqual(page2Json.data.items[0]!.customer_id, limit1Json.data.items[0]!.customer_id);
+
+    // Cursor / filter mismatch returns 400 INVALID_CURSOR
+    const mismatchRes = await fetch(
+      `${baseUrl}/v1/admin/customers?status=active&cursor=${encodeURIComponent(limit1Json.data.nextCursor!)}`,
+      { headers: { Authorization: "Bearer tok-super" } }
+    );
+    assert.equal(mismatchRes.status, 400);
+    const mismatchJson = (await mismatchRes.json()) as { error: { code: string } };
+    assert.equal(mismatchJson.error.code, "INVALID_CURSOR");
+
+    const limit100Res = await fetch(`${baseUrl}/v1/admin/customers?limit=100&includeTotal=false`, {
+      headers: { Authorization: "Bearer tok-super" },
+    });
+    assert.equal(limit100Res.status, 200);
+    const limit100Json = (await limit100Res.json()) as {
+      data: { items: unknown[]; nextCursor: string | null; total?: number };
+    };
+    assert.equal(limit100Json.data.items.length, 30);
+    assert.equal(limit100Json.data.nextCursor, null);
+    assert.equal("total" in limit100Json.data, false);
+
+    // 4. Valid status filter, search q, and empty result
+    const activeRes = await fetch(`${baseUrl}/v1/admin/customers?status=active&limit=100`, {
+      headers: { Authorization: "Bearer tok-super" },
+    });
+    assert.equal(activeRes.status, 200);
+    const activeJson = (await activeRes.json()) as {
+      data: { items: Array<{ status: string }> };
+    };
+    assert.equal(activeJson.data.items.length, 20);
+    assert.ok(activeJson.data.items.every((c) => c.status === "active"));
+
+    const searchRes = await fetch(`${baseUrl}/v1/admin/customers?q=Alice`, {
+      headers: { Authorization: "Bearer tok-super" },
+    });
+    assert.equal(searchRes.status, 200);
+    const searchJson = (await searchRes.json()) as {
+      data: { items: Array<{ customer_id: string }> };
+    };
+    assert.equal(searchJson.data.items.length, 1);
+    assert.equal(searchJson.data.items[0]!.customer_id, "cus_seed_0000");
+
+    const emptyRes = await fetch(`${baseUrl}/v1/admin/customers?q=nonexistent_xyz_999`, {
+      headers: { Authorization: "Bearer tok-super" },
+    });
+    assert.equal(emptyRes.status, 200);
+    const emptyJson = (await emptyRes.json()) as {
+      data: { items: unknown[]; nextCursor: string | null };
+    };
+    assert.deepEqual(emptyJson.data.items, []);
+    assert.equal(emptyJson.data.nextCursor, null);
+
+    // 5. Invalid query parameters (limit, includeTotal, status, duplicates, unknown keys)
+    const invalidQueries = [
+      "?limit=0",
+      "?limit=-1",
+      "?limit=101",
+      "?limit=1.5",
+      "?limit=abc",
+      "?limit=25abc",
+      "?limit=",
+      "?includeTotal=1",
+      "?includeTotal=yes",
+      "?includeTotal=TRUE",
+      "?includeTotal=",
+      "?status=deleted",
+      "?limit=10&limit=20",
+      "?status=active&status=suspended",
+      "?includeTotal=true&includeTotal=false",
+      "?limit=25&unexpected=value",
+      "?unknown=1&unknown=2",
+    ];
+
+    for (const qs of invalidQueries) {
+      const res = await fetch(`${baseUrl}/v1/admin/customers${qs}`, {
+        headers: { Authorization: "Bearer tok-super" },
+      });
+      assert.equal(res.status, 400, `Expected 400 for query: ${qs}`);
+      const json = (await res.json()) as { ok: boolean; error: { code: string } };
+      assert.equal(json.ok, false);
+      assert.equal(json.error.code, "VALIDATION_ERROR", `Expected VALIDATION_ERROR for: ${qs}`);
+    }
+
+    // 6. Service exception returns safe 500
+    customerService.listCustomers = async () => {
+      throw new Error("SECRET_LIST_STORAGE_FAILURE_88");
+    };
+    const errRes = await fetch(`${baseUrl}/v1/admin/customers`, {
+      headers: { Authorization: "Bearer tok-super" },
+    });
+    assert.equal(errRes.status, 500);
+    const errText = await errRes.text();
+    assert.equal(errText.includes("SECRET_LIST_STORAGE_FAILURE_88"), false);
+    const errJson = JSON.parse(errText) as { error: { code: string } };
+    assert.equal(errJson.error.code, "INTERNAL_ERROR");
+  } finally {
+    await closeServer(server);
+  }
+});
+
+test("2C-2B-C: GET /v1/admin/customers/:customerId enforces auth, safe decoding, DTO shape, and 400/404/500 semantics", async () => {
+  const { server, customerRepository, customerService } = createWiredBackendServer();
+  await seedCustomers(customerRepository, 1);
+
+  let detailCalls = 0;
+  const origGetById = customerService.getCustomerById.bind(customerService);
+  customerService.getCustomerById = async (...args) => {
+    detailCalls += 1;
+    return origGetById(...args);
+  };
+
+  const { baseUrl } = await startServer(server);
+  try {
+    // 1. Auth failures happen BEFORE decoding/validation/service invocation
+    const unauthMalformed = await fetch(`${baseUrl}/v1/admin/customers/cus_%ZZ`);
+    assert.equal(unauthMalformed.status, 401);
+    const disabledReq = await fetch(`${baseUrl}/v1/admin/customers/cus_seed_0000`, {
+      headers: { Authorization: "Bearer tok-disabled" },
+    });
+    assert.equal(disabledReq.status, 403);
+    assert.equal(detailCalls, 0);
+
+    // 2. Existing customer returns 200 with data.customer containing only permitted fields
+    const okRes = await fetch(`${baseUrl}/v1/admin/customers/cus_seed_0000`, {
+      headers: { Authorization: "Bearer tok-viewer", "X-Request-Id": "req-detail-1" },
+    });
+    assert.equal(okRes.status, 200);
+    const okJson = (await okRes.json()) as {
+      ok: boolean;
+      requestId: string;
+      data: { customer: Record<string, unknown> };
+    };
+    assert.equal(okJson.ok, true);
+    assert.equal(okJson.requestId, "req-detail-1");
+    assert.equal(okJson.data.customer.customer_id, "cus_seed_0000");
+    assert.equal(okJson.data.customer.email, "user0@example.test");
+    const allowedKeys = new Set([
+      "customer_id",
+      "email",
+      "email_normalized",
+      "name",
+      "organization_name",
+      "country_code",
+      "status",
+      "provenance",
+      "created_at",
+      "updated_at",
+    ]);
+    for (const k of Object.keys(okJson.data.customer)) {
+      assert.ok(allowedKeys.has(k), `Unexpected customer DTO field: ${k}`);
+    }
+
+    // 3. Percent-encoded valid customer ID decodes safely and returns 200
+    const encodedRes = await fetch(`${baseUrl}/v1/admin/customers/cus%5Fseed%5F0000`, {
+      headers: { Authorization: "Bearer tok-super" },
+    });
+    assert.equal(encodedRes.status, 200);
+    const encodedJson = (await encodedRes.json()) as {
+      data: { customer: { customer_id: string } };
+    };
+    assert.equal(encodedJson.data.customer.customer_id, "cus_seed_0000");
+
+    // 4. Valid unknown ID returns 404 CUSTOMER_NOT_FOUND
+    const notFoundRes = await fetch(`${baseUrl}/v1/admin/customers/cus_unknown_999999`, {
+      headers: { Authorization: "Bearer tok-super" },
+    });
+    assert.equal(notFoundRes.status, 404);
+    const notFoundJson = (await notFoundRes.json()) as { error: { code: string } };
+    assert.equal(notFoundJson.error.code, "CUSTOMER_NOT_FOUND");
+
+    // 5. Invalid ID format returns 400 VALIDATION_ERROR
+    const badIdRes = await fetch(`${baseUrl}/v1/admin/customers/bad-id`, {
+      headers: { Authorization: "Bearer tok-super" },
+    });
+    assert.equal(badIdRes.status, 400);
+    const badIdJson = (await badIdRes.json()) as { error: { code: string } };
+    assert.equal(badIdJson.error.code, "VALIDATION_ERROR");
+
+    // 6. Malformed percent encoding returns 400 VALIDATION_ERROR without leaking raw path
+    const badPctRes = await fetch(`${baseUrl}/v1/admin/customers/cus_%E0%A4%A`, {
+      headers: { Authorization: "Bearer tok-super" },
+    });
+    assert.equal(badPctRes.status, 400);
+    const badPctText = await badPctRes.text();
+    assert.equal(badPctText.includes("%E0%A4%A"), false);
+    const badPctJson = JSON.parse(badPctText) as { error: { code: string } };
+    assert.equal(badPctJson.error.code, "VALIDATION_ERROR");
+
+    // 7. Empty trailing slash and nested path return 404 NOT_FOUND
+    for (const badPath of [
+      "/v1/admin/customers/",
+      "/v1/admin/customers/cus_seed_0000/extra",
+    ]) {
+      const res = await fetch(`${baseUrl}${badPath}`, {
+        headers: { Authorization: "Bearer tok-super" },
+      });
+      assert.equal(res.status, 404, `Expected 404 for ${badPath}`);
+      const json = (await res.json()) as { error: { code: string } };
+      assert.equal(json.error.code, "NOT_FOUND");
+    }
+
+    // 8. Service exception returns safe 500
+    customerService.getCustomerById = async () => {
+      throw new Error("SECRET_DETAIL_CRASH_77");
+    };
+    const errRes = await fetch(`${baseUrl}/v1/admin/customers/cus_seed_0000`, {
+      headers: { Authorization: "Bearer tok-super" },
+    });
+    assert.equal(errRes.status, 500);
+    const errText = await errRes.text();
+    assert.equal(errText.includes("SECRET_DETAIL_CRASH_77"), false);
+    const errJson = JSON.parse(errText) as { error: { code: string } };
+    assert.equal(errJson.error.code, "INTERNAL_ERROR");
+  } finally {
+    await closeServer(server);
   }
 });
