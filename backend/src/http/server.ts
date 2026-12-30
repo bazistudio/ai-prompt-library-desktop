@@ -4,8 +4,14 @@ import type { BackendConfig } from "../config/env.ts";
 import { StructuredLogger } from "../logging/logger.ts";
 import type { IdentityVerifier } from "../auth/types.ts";
 import { authorizeAdminRequest, type AdminPermission } from "../auth/rbac.ts";
-import type { AdminUserRepository } from "../repositories/interfaces.ts";
+import {
+  CustomerDomainError,
+  type AdminUserRepository,
+} from "../repositories/interfaces.ts";
 import { AuditPersistenceError, AuditService } from "../audit/auditLogger.ts";
+import type { CustomerService } from "../services/customerService.ts";
+import type { OverviewService } from "../services/overviewService.ts";
+import { HttpRequestError } from "./bodyParser.ts";
 
 export interface BackendDependencies {
   config: BackendConfig;
@@ -13,7 +19,67 @@ export interface BackendDependencies {
   identityVerifier: IdentityVerifier;
   adminRepository: AdminUserRepository;
   auditService: AuditService;
+  customerService?: CustomerService;
+  overviewService?: OverviewService;
   now?: () => number;
+}
+
+export interface MappedHttpError {
+  statusCode: number;
+  code: string;
+  message: string;
+  closeConnection: boolean;
+  logLevel: "warn" | "error";
+  logLabel: string;
+}
+
+/**
+ * Maps known HTTP request, customer domain, and audit persistence errors into
+ * safe, stable client-facing HTTP error responses without leaking stack traces
+ * or internal storage details.
+ */
+export function mapBackendError(err: unknown): MappedHttpError {
+  if (err instanceof HttpRequestError) {
+    return {
+      statusCode: err.statusCode,
+      code: err.code,
+      message: err.message,
+      closeConnection: err.statusCode === 413,
+      logLevel: "warn",
+      logLabel: "HTTP request validation failed",
+    };
+  }
+
+  if (err instanceof CustomerDomainError) {
+    return {
+      statusCode: err.statusCode,
+      code: err.code,
+      message: err.message,
+      closeConnection: false,
+      logLevel: err.statusCode >= 500 ? "error" : "warn",
+      logLabel: "Customer domain operation rejected",
+    };
+  }
+
+  if (err instanceof AuditPersistenceError) {
+    return {
+      statusCode: 500,
+      code: "AUDIT_PERSISTENCE_FAILED",
+      message: "Operation aborted because audit logging failed.",
+      closeConnection: false,
+      logLevel: "error",
+      logLabel: "Mandatory audit persistence failed",
+    };
+  }
+
+  return {
+    statusCode: 500,
+    code: "INTERNAL_ERROR",
+    message: "An internal server error occurred.",
+    closeConnection: false,
+    logLevel: "error",
+    logLabel: "Unhandled backend request error",
+  };
 }
 
 interface RateLimitBucket {
@@ -315,41 +381,40 @@ export function createBackendServer(deps: BackendDependencies): http.Server {
         requestId
       );
     } catch (err) {
-      if (err instanceof AuditPersistenceError) {
-        deps.logger.error("Mandatory audit persistence failed", {
-          requestId,
-          correlationId,
-          context: { error: err.message },
-        });
+      const mapped = mapBackendError(err);
+      const logMeta = {
+        requestId,
+        correlationId,
+        context: {
+          code: mapped.code,
+          statusCode: mapped.statusCode,
+          error: err instanceof Error ? err.message : String(err),
+        },
+      };
+
+      if (mapped.logLevel === "error") {
+        deps.logger.error(mapped.logLabel, logMeta);
+      } else {
+        deps.logger.warn(mapped.logLabel, logMeta);
+      }
+
+      if (!res.writableEnded) {
+        if (mapped.closeConnection && !res.headersSent) {
+          res.setHeader("Connection", "close");
+        }
         sendJson(
           res,
-          500,
+          mapped.statusCode,
           {
             ok: false,
             error: {
-              code: "AUDIT_PERSISTENCE_FAILED",
-              message: "Operation aborted because audit logging failed.",
+              code: mapped.code,
+              message: mapped.message,
             },
           },
           requestId
         );
-        return;
       }
-
-      deps.logger.error("Unhandled backend request error", {
-        requestId,
-        correlationId,
-        context: { error: err instanceof Error ? err.message : String(err) },
-      });
-      sendJson(
-        res,
-        500,
-        {
-          ok: false,
-          error: { code: "INTERNAL_ERROR", message: "An internal server error occurred." },
-        },
-        requestId
-      );
     }
   });
 }

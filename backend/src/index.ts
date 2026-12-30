@@ -5,18 +5,33 @@ import {
   InMemoryAdminUserRepository,
   InMemoryAuditEventRepository,
 } from "./repositories/interfaces.ts";
+import { InMemoryCustomerRepository } from "./repositories/inMemoryCustomerRepository.ts";
 import { AuditService } from "./audit/auditLogger.ts";
+import { CustomerService } from "./services/customerService.ts";
+import { OverviewService } from "./services/overviewService.ts";
 import { createBackendServer } from "./http/server.ts";
 
 const config = loadConfig();
 const logger = new StructuredLogger();
+const adminRepository = new InMemoryAdminUserRepository();
+const auditService = new AuditService(new InMemoryAuditEventRepository());
+const customerRepository = new InMemoryCustomerRepository();
+const customerService = new CustomerService({
+  repository: customerRepository,
+  auditService,
+});
+const overviewService = new OverviewService({
+  customerRepository,
+});
 
 const server = createBackendServer({
   config,
   logger,
   identityVerifier: new FailClosedIdentityVerifier(),
-  adminRepository: new InMemoryAdminUserRepository(),
-  auditService: new AuditService(new InMemoryAuditEventRepository()),
+  adminRepository,
+  auditService,
+  customerService,
+  overviewService,
 });
 
 server.listen(config.PORT, () => {
