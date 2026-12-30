@@ -1,0 +1,27 @@
+:root {
+  /* Prompty Established Brand & Dark-First Tokens (from src/app/globals.css) */
+  --color-primary-value: #1a016f;
+  --color-primary-hover-value: #2d148c;
+  --color-primary-foreground-value: #fcf4ff;
+
+  --color-accent-value: #c5ffe5;
+  --color-accent-foreground-value: #07150f;
+
+  --color-background-value: #0b0620;
+  --color-foreground-value: #fcf4ff;
+
+  --color-card-value: #130a2d;
+  --color-card-foreground-value: #fcf4ff;
+
+  --color-muted-value: #21163d;
+  --color-muted-foreground-value: #c9bfd5;
+
+  --color-border-value: #30234d;
+  --color-input-value: #30234d;
+  --color-ring-value: #c5ffe5;
+
+  --color-success-value: #22c55e;
+  --color-warning-value: #f59e0b;
+  --color-danger-value: #ef4444;
+  --color-info-value: #38bdf8;
+}

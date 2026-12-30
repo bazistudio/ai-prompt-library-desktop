@@ -1,0 +1,39 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+@theme {
+  --color-primary: var(--color-primary-value);
+  --color-primary-hover: var(--color-primary-hover-value);
+  --color-primary-foreground: var(--color-primary-foreground-value);
+  --color-accent: var(--color-accent-value);
+  --color-accent-foreground: var(--color-accent-foreground-value);
+  --color-background: var(--color-background-value);
+  --color-foreground: var(--color-foreground-value);
+  --color-card: var(--color-card-value);
+  --color-card-foreground: var(--color-card-foreground-value);
+  --color-muted: var(--color-muted-value);
+  --color-muted-foreground: var(--color-muted-foreground-value);
+  --color-border: var(--color-border-value);
+  --color-input: var(--color-input-value);
+  --color-ring: var(--color-ring-value);
+  --color-success: var(--color-success-value);
+  --color-warning: var(--color-warning-value);
+  --color-danger: var(--color-danger-value);
+  --color-info: var(--color-info-value);
+  --font-sans: Inter, ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  background-color: var(--color-background-value);
+  color: var(--color-foreground-value);
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+}
+
+*:focus-visible {
+  outline: 2px solid var(--color-ring-value);
+  outline-offset: 2px;
+}
